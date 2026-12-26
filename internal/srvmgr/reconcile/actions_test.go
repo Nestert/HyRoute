@@ -332,8 +332,10 @@ func TestRevertConfigEndToEnd(t *testing.T) {
 	if j = waitJob(t, w, j.ID); j.State != model.JobCompleted {
 		t.Fatalf("%s: %s", j.State, j.ErrorMessage)
 	}
+	// The recheck commits the drift before reporting its resolution.
+	// Wait for the last step so both assertions below see it complete.
 	for i := 0; i < 300; i++ {
-		if _, ok := w.drift(w.a).Item("config"); !ok {
+		if _, gone := w.ev.get(); len(gone) > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
