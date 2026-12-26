@@ -10,6 +10,7 @@ import (
 	"github.com/lardan099/hyroute/internal/engine/nat"
 	"github.com/lardan099/hyroute/internal/flows"
 	"github.com/lardan099/hyroute/internal/packet"
+	"github.com/lardan099/hyroute/internal/rules"
 	"github.com/lardan099/hyroute/internal/socks5"
 )
 
@@ -211,13 +212,14 @@ func (s *udpSession) read(a *socks5.UDPAssoc) {
 
 		s.c.mu.Lock()
 		uf := s.c.udp[nat.FlowKey{Src: s.local, Dst: src}]
-		if uf != nil {
+		// A fallback may have taken over this address pair while the
+		// reply was in flight. Deliver it, but do not credit or keep
+		// alive a different flow on another association.
+		if uf != nil && uf.route == rules.Tunnel && s.c.sessions[sessKey{s.local, uf.profile}] == s {
 			uf.last = time.Now()
-		}
-		s.c.mu.Unlock()
-		if uf != nil {
 			uf.rec.Recv.Add(int64(n))
 		}
+		s.c.mu.Unlock()
 		if cnt, ok := s.tun.(counting); ok {
 			cnt.NoteTraffic(0, int64(n))
 		}
