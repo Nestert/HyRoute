@@ -178,6 +178,7 @@ type Core struct {
 	tcp      map[nat.FlowKey]*tcpFlow
 	udp      map[nat.FlowKey]*udpFlow
 	sessions map[sessKey]*udpSession
+	udpReady atomic.Uint64 // a routing endpoint reported UDP available
 	pending  map[pendKey]*pendingFlow
 	rejected map[nat.FlowKey]time.Time     // refused SYNs, until
 	gone     map[nat.FlowKey]time.Time     // reset flows the app may still use (expired reflected, untracked), until
@@ -213,11 +214,12 @@ type udpFlow struct {
 	rec *flows.Record
 	// route is set before the flow is in c.udp and never after: the
 	// packet loop reads it without c.mu.
-	route   rules.Action
-	profile string
-	last    time.Time
-	sub     rules.Subject // for a new decision when the profile cannot carry it (udpRetarget)
-	checked time.Time     // last udpRetarget
+	route        rules.Action
+	profile      string
+	last         time.Time
+	sub          rules.Subject // for a new decision when the profile cannot carry it (udpRetarget)
+	checked      time.Time     // last udpRetarget
+	readyAtCheck uint64        // udpReady at that check
 	// refused: a Tunnel flow recorded as refused, its tunnel down; set
 	// back to "tunneled" once the tunnel carries it.
 	refused atomic.Bool
@@ -697,15 +699,20 @@ func (c *Core) udpRoute(p *packet.Packet, addr *divert.Address) {
 	c.udpApply(uf, p, addr, key)
 }
 
-// retargetDue limits udpRetarget to once per retargetEvery for a flow:
-// while its tunnel is down, every datagram would evaluate the rules.
+// UDPReady lets a socket stuck on an unavailable tunnel try a newly
+// connected server on its next datagram. Healthy flows stay where they are.
+func (c *Core) UDPReady() { c.udpReady.Add(1) }
+
+// While a tunnel is down, evaluate the rules at most once per interval
+// for this flow, unless a server has come up since the previous check.
 func (c *Core) retargetDue(uf *udpFlow, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if now.Sub(uf.checked) < retargetEvery {
+	ready := c.udpReady.Load()
+	if now.Sub(uf.checked) < retargetEvery && uf.readyAtCheck == ready {
 		return false
 	}
-	uf.checked = now
+	uf.checked, uf.readyAtCheck = now, ready
 	return true
 }
 
