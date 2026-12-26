@@ -64,7 +64,6 @@ func (f *udpForwarder) send(p *packet.Packet) {
 		f.Dropped.Add(1)
 		return
 	}
-	s.last.Store(time.Now().UnixNano())
 	if dst.Port() != 53 {
 		s.onlyDNS.Store(false)
 	}
@@ -86,6 +85,8 @@ func (f *udpForwarder) sock(app netip.AddrPort) *fwdSock {
 		f.socks = map[netip.AddrPort]*fwdSock{}
 	}
 	if s := f.socks[app]; s != nil {
+		// Claim the socket before a concurrent sweep can retire it.
+		s.last.Store(time.Now().UnixNano())
 		return s
 	}
 	if len(f.socks) >= f.max {
@@ -135,18 +136,21 @@ func (f *udpForwarder) remove(s *fwdSock) {
 func (f *udpForwarder) sweep(now time.Time) {
 	f.mu.Lock()
 	var idle []*fwdSock
-	for _, s := range f.socks {
+	for app, s := range f.socks {
 		limit := f.idle
 		if s.onlyDNS.Load() {
 			limit = f.dnsIdle
 		}
 		if now.Sub(time.Unix(0, s.last.Load())) > limit {
+			// Detach the whole batch before closing any of it. A new
+			// datagram must never pick a socket queued for close.
+			delete(f.socks, app)
 			idle = append(idle, s)
 		}
 	}
 	f.mu.Unlock()
 	for _, s := range idle {
-		f.remove(s)
+		s.conn.Close()
 	}
 }
 
