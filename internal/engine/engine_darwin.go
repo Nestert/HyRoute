@@ -386,10 +386,19 @@ func (e *Engine) SetDNSCapture(on bool) error {
 }
 
 func (e *Engine) syncDNSRoutesLocked() {
+	e.reconcileDNSRoutesLocked(func(op string, a netip.Addr) error {
+		return run("/sbin/route", "-q", "-n", op, famFlag(a), "-host", a.String(), "-interface", e.dev.name)
+	})
+}
+
+func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error) {
 	var want []netip.Addr
 	if e.dnsCapture {
 		if info := e.SysDNS.Get(); info != nil {
 			for a := range info.All {
+				if a.Is6() && !e.routes6 {
+					continue
+				}
 				if a.IsPrivate() || a.IsLinkLocalUnicast() {
 					want = append(want, a.WithZone(""))
 				}
@@ -400,20 +409,24 @@ func (e *Engine) syncDNSRoutesLocked() {
 	if slices.Equal(want, e.dnsRoutes) {
 		return
 	}
+	// Keep working routes in place. A failed add is retried on the
+	// next tick without dropping capture of the other resolvers.
 	for _, a := range e.dnsRoutes {
-		run("/sbin/route", "-q", "-n", "delete", famFlag(a), "-host", a.String(), "-interface", e.dev.name)
+		if !slices.Contains(want, a) {
+			change("delete", a)
+		}
 	}
-	e.dnsRoutes = nil
+	var installed []netip.Addr
 	for _, a := range want {
-		if a.Is6() && !e.routes6 {
-			continue
+		if !slices.Contains(e.dnsRoutes, a) {
+			if err := change("add", a); err != nil {
+				e.log.Warn("DNS server route not added", "err", err)
+				continue
+			}
 		}
-		if err := run("/sbin/route", "-q", "-n", "add", famFlag(a), "-host", a.String(), "-interface", e.dev.name); err != nil {
-			e.log.Warn("DNS server route not added", "err", err)
-			continue
-		}
-		e.dnsRoutes = append(e.dnsRoutes, a)
+		installed = append(installed, a)
 	}
+	e.dnsRoutes = installed
 }
 
 func famFlag(a netip.Addr) string {
