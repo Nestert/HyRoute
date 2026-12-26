@@ -474,7 +474,10 @@ func (s *Server) handle(c net.Conn) {
 	default:
 		res.Route = "tunnel"
 		if cnt, ok := tun.(Counting); ok {
-			defer func() { cnt.NoteTraffic(res.Sent, res.Recv) }()
+			// Count replies as they arrive, even on a stream that stays
+			// open across many tunnel health checks.
+			client.counter = cnt
+			defer func() { cnt.NoteTraffic(res.Sent, 0) }()
 		}
 	}
 	if !s.track(up, true) {
@@ -714,6 +717,7 @@ type appConn struct {
 	net.Conn
 	s       *Server
 	rec     *flows.Record // nil: not recorded
+	counter Counting      // nil for direct connections
 	written int64         // by the one goroutine that writes
 	// serverFirst, when set, is called if the first bytes of the
 	// connection come from the server: written before any were read.
@@ -738,6 +742,9 @@ func (c *appConn) Write(b []byte) (int, error) {
 	}
 	n, err := c.Conn.Write(b)
 	c.written += int64(n)
+	if c.counter != nil && n > 0 {
+		c.counter.NoteTraffic(0, int64(n))
+	}
 	if c.rec != nil {
 		c.rec.Recv.Add(int64(n))
 	}

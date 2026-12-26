@@ -75,19 +75,19 @@ func (s *Supervisor) watchVLESS(ctx context.Context, addr, server string, kick c
 	var seen int64 // s.Received at the last check
 	for {
 		var err error
-		if got := s.received(); connected && fails == 0 && got > seen {
-			// Answers came back through the server since the last check:
-			// it works, and a check of its own would only cost traffic.
-			seen = got
-		} else {
+		// Replies from an established tunnel count even between retries
+		// and while the check is in flight. Startup always needs a probe.
+		got := s.received()
+		if !connected || got <= seen {
 			err = s.probeTunnel(ctx, c)
-			seen = s.received()
+			got = s.received()
 		}
 		if ctx.Err() != nil {
 			return
 		}
 		wait := vlessRetryEvery
-		if err == nil {
+		if err == nil || connected && got > seen {
+			seen = got
 			fails = 0
 			if !connected {
 				connected = true
@@ -103,6 +103,11 @@ func (s *Supervisor) watchVLESS(ctx context.Context, addr, server string, kick c
 			kind, msg := classify(err, warn)
 			if server != "" {
 				kind, msg = directCheck(ctx, server, kind, msg)
+			}
+			if connected && s.received() > seen {
+				// A reply during the direct check: let the next iteration
+				// count it instead of restarting a working tunnel.
+				continue
 			}
 			if !connected && fails < vlessFirstTries {
 				// Still starting: the reason shows at once, not only
