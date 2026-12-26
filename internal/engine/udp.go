@@ -20,9 +20,10 @@ import (
 // destination of that socket shares it. Replies are rebuilt as packets
 // from the remote to L:lp and injected inbound.
 type udpSession struct {
-	c     *Core
-	local netip.AddrPort
-	tun   Tunnel
+	c      *Core
+	local  netip.AddrPort
+	tun    Tunnel
+	cancel context.CancelFunc // interrupts a pending SOCKS5 association
 
 	mu       sync.Mutex
 	addr     divert.Address // latest outbound address: interface for injection
@@ -75,14 +76,21 @@ func (c *Core) udpSend(uf *udpFlow, payload []byte, addr *divert.Address, key na
 	now := time.Now()
 	sk := sessKey{key.Src, uf.profile}
 	c.mu.Lock()
+	// A packet loop or DNS callback may still be finishing a decision.
+	if c.sessions == nil {
+		c.mu.Unlock()
+		c.UDPDropped.Add(1)
+		return
+	}
 	s := c.sessions[sk]
 	if s == nil || s.replaceable(now) || s.tun != tun {
 		if s != nil {
 			go s.close()
 		}
-		s = &udpSession{c: c, local: key.Src, tun: tun, last: now}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s = &udpSession{c: c, local: key.Src, tun: tun, last: now, cancel: cancel}
 		c.sessions[sk] = s
-		go s.connect()
+		go s.connect(ctx)
 	}
 	c.mu.Unlock()
 	s.send(payload, key.Dst, addr, uf.rec, now)
@@ -135,10 +143,9 @@ func (s *udpSession) write(a *socks5.UDPAssoc, payload []byte, dst netip.AddrPor
 	}
 }
 
-func (s *udpSession) connect() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *udpSession) connect(ctx context.Context) {
 	a, err := s.tun.UDPAssociate(ctx)
-	cancel()
+	s.cancel()
 	s.mu.Lock()
 	if s.state == sessClosed {
 		s.mu.Unlock()
@@ -231,7 +238,9 @@ func (s *udpSession) close() {
 	s.state = sessClosed
 	a := s.assoc
 	s.assoc = nil
+	s.queue = nil
 	s.mu.Unlock()
+	s.cancel()
 	if a != nil {
 		a.Close()
 	}

@@ -310,7 +310,7 @@ func (c *Core) Close() {
 	c.stopOnce.Do(func() { close(c.stop) })
 	c.mu.Lock()
 	sess := c.sessions
-	c.sessions = map[sessKey]*udpSession{}
+	c.sessions = nil // udpSend cannot start another association after Close
 	c.mu.Unlock()
 	for _, s := range sess {
 		s.close()
