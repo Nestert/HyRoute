@@ -262,10 +262,14 @@ func TestRetry(t *testing.T) {
 	h, s := newHook(t)
 	h.status = []int{http.StatusInternalServerError}
 	e.webhook(s.URL)
+	// Persisting the second event can take more than the retry pause.
+	release := e.holdRetryUntilRaised(s)
+	defer release()
 	e.start()
 	e.raise("server:1", model.EventServer)
 	h.wait(t, 1)
 	e.raise("server:2", model.EventServer)
+	release()
 	h.wait(t, 1)
 	bodies := h.all()
 	var body WebhookBody
@@ -281,8 +285,14 @@ func TestRetry(t *testing.T) {
 	}
 }
 
-// holdRetry lets the real request time out, but keeps the worker from
-// retrying until the test has finished adding events to the queue.
+func (e *env) holdRetryUntilRaised(s *httptest.Server) func() {
+	raised := make(chan struct{})
+	e.n.HTTP = &http.Client{Transport: holdRetry{s.Client().Transport, raised}}
+	return sync.OnceFunc(func() { close(raised) })
+}
+
+// holdRetry lets the real request finish or time out, but keeps the worker
+// from retrying until the test has finished adding events to the queue.
 type holdRetry struct {
 	http.RoundTripper
 	raised <-chan struct{}
@@ -304,10 +314,8 @@ func TestHungChannel(t *testing.T) {
 	e.n.Queue, e.n.Timeout = 10, 300*time.Millisecond
 	// A slow store can take longer than Timeout + Retry to raise 40 events.
 	// The count below is for the complete burst, not a prefix of it.
-	raised := make(chan struct{})
-	release := sync.OnceFunc(func() { close(raised) })
+	release := e.holdRetryUntilRaised(s)
 	defer release()
-	e.n.HTTP = &http.Client{Transport: holdRetry{s.Client().Transport, raised}}
 	e.start()
 	e.raise("server:0", model.EventServer)
 	h.wait(t, 1) // the first send hangs
