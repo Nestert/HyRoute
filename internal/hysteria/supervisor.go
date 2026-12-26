@@ -201,7 +201,7 @@ func (s *Supervisor) checkSOCKS(addr string, kick chan restart) {
 		defer s.probing.Store(false)
 		for range 3 {
 			time.Sleep(300 * time.Millisecond)
-			if dialOK(addr) {
+			if socksReady(context.Background(), addr) {
 				return
 			}
 		}
@@ -212,13 +212,27 @@ func (s *Supervisor) checkSOCKS(addr string, kick chan restart) {
 	}()
 }
 
-func dialOK(addr string) bool {
-	c, err := net.DialTimeout("tcp", addr, time.Second)
+func socksReady(ctx context.Context, addr string) bool {
+	d := net.Dialer{Deadline: time.Now().Add(time.Second)}
+	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return false
 	}
 	defer c.Close()
-	return !selfConnected(c)
+	if selfConnected(c) || c.SetDeadline(d.Deadline) != nil {
+		return false
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	// Another listener can claim the port between selection and startup.
+	// All supervised inbounds use SOCKS5 with username/password. Check the
+	// method selection only, without sending credentials or a destination.
+	if _, err := c.Write([]byte{5, 1, 2}); err != nil {
+		return false
+	}
+	var reply [2]byte
+	_, err = io.ReadFull(c, reply[:])
+	return err == nil && reply == [2]byte{5, 2} && ctx.Err() == nil
 }
 
 // selfConnected: the connection is to itself. Dialing a loopback port that
@@ -235,20 +249,16 @@ func selfConnected(c net.Conn) bool {
 // port. Hysteria connects to the server first and opens the port after
 // that, so "connected to server" alone does not mean it can take traffic.
 func waitListening(ctx context.Context, addr string, limit time.Duration) bool {
-	deadline := time.Now().Add(limit)
-	for {
-		if dialOK(addr) {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for !socksReady(ctx, addr) {
 		select {
 		case <-ctx.Done():
 			return false
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	return true
 }
 
 // isRefused reports a TCP connection refused (nothing listens on the port).

@@ -320,6 +320,52 @@ func TestClassifyPortBusy(t *testing.T) {
 	}
 }
 
+func TestSOCKSReadiness(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		reply string
+		ready bool
+	}{
+		{"plain TCP", "OK", false},
+		{"truncated", "\x05", false},
+		{"wrong version", "\x04\x02", false},
+		{"wrong method", "\x05\x00", false},
+		{"rejected", "\x05\xff", false},
+		{"username and password", "\x05\x02", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			ln.SetDeadline(time.Now().Add(5 * time.Second))
+			greeting := make(chan string, 1)
+			go func() {
+				c, err := ln.AcceptTCP()
+				if err != nil {
+					greeting <- ""
+					return
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(3 * time.Second))
+				var hello [3]byte
+				_, _ = io.ReadFull(c, hello[:])
+				io.WriteString(c, tt.reply)
+				c.CloseWrite()
+				extra, _ := io.ReadAll(c)
+				greeting <- string(hello[:]) + string(extra)
+			}()
+			if got := socksReady(t.Context(), ln.Addr().String()); got != tt.ready {
+				t.Errorf("ready = %v, want %v", got, tt.ready)
+			}
+			if got := <-greeting; got != "\x05\x01\x02" {
+				t.Fatalf("want only a SOCKS5 method greeting, got %x", got)
+			}
+		})
+	}
+}
+
 func TestSupervisorWaitsForSOCKSPort(t *testing.T) {
 	p := Profile{Host: "198.51.100.1", Ports: "443", Auth: "x"}
 	s, ch, _ := newSupervisor(t, "late", p)
@@ -329,7 +375,7 @@ func TestSupervisorWaitsForSOCKSPort(t *testing.T) {
 	defer s.Stop()
 	waitState(t, ch, Connected)
 	// Connected must mean the port already takes connections.
-	if !dialOK(s.SOCKS().Server) {
+	if !socksReady(t.Context(), s.SOCKS().Server) {
 		t.Fatal("reported connected before the SOCKS5 port opened")
 	}
 }
