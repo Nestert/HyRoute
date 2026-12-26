@@ -46,18 +46,26 @@ func lint(d Document, env Env, valid []bool, at []int) []Problem {
 		}
 		ps = append(ps, p)
 	}
-	// hosts are the rules' addresses alone: any protocol and port.
-	hosts := make([]hacl.CompiledRuleSet[int], len(d.Rules))
-	for i, r := range d.Rules {
-		if valid[i] && geo.known(r.Address) {
-			hosts[i], _ = hacl.Compile[int]([]hacl.TextRule{{Outbound: "x", Address: r.Address}}, map[string]int{"x": 1}, 64, geo)
-		}
-	}
+	// Address matching uses neither the rule's outbound nor its ports.
+	// Compile only the addresses actually tested, once per lint: even a
+	// one-rule matcher owns a cache. Do not share it across geo databases.
+	hosts := map[string]hacl.CompiledRuleSet[int]{}
 	matches := func(i int, host string) bool {
-		if hosts[i] == nil {
+		if !valid[i] {
 			return false
 		}
-		n, _ := hosts[i].Match(hostOf(host), hacl.ProtocolTCP, 1)
+		addr := d.Rules[i].Address
+		set, ok := hosts[addr]
+		if !ok {
+			if geo.known(addr) {
+				set, _ = hacl.Compile[int]([]hacl.TextRule{{Outbound: "x", Address: addr}}, map[string]int{"x": 1}, 64, geo)
+			}
+			hosts[addr] = set
+		}
+		if set == nil {
+			return false
+		}
+		n, _ := set.Match(hostOf(host), hacl.ProtocolTCP, 1)
 		return n == 1
 	}
 
@@ -68,6 +76,7 @@ func lint(d Document, env Env, valid []bool, at []int) []Problem {
 	// ACL (an acl.file moved inline) stays quick, and past the limit a
 	// cover goes unseen.
 	var every, wild, sites, nets []int
+	var indexed []int // scratch space, never aliases any of the indexes
 	same, suffixes := map[string][]int{}, map[string][]int{}
 	left := maxCovers
 	for j, b := range d.Rules {
@@ -76,7 +85,8 @@ func lint(d Document, env Env, valid []bool, at []int) []Problem {
 		}
 		nb, kb := norm(b.Address), KindOf(b.Address)
 		head := func(l []int) []int { return l[:min(len(l), maxCands)] }
-		indexed := slices.Concat(head(every), head(same[nb]))
+		indexed = append(indexed[:0], head(every)...)
+		indexed = append(indexed, head(same[nb])...)
 		var lists [][]int
 		switch kb {
 		case KindDomain, KindSuffix, KindWildcard:
@@ -96,15 +106,29 @@ func lint(d Document, env Env, valid []bool, at []int) []Problem {
 		case KindGeoSite:
 			lists = [][]int{sites}
 		}
-		slices.Sort(indexed)
+		coveredBy := func(i int) bool {
+			left--
+			return covers(d.Rules[i], b, func(h string) bool { return matches(i, h) })
+		}
 		first := -1 // the earliest rule that covers b
-		for _, l := range append([][]int{indexed}, lists...) {
+		// Repeated addresses often match the first indexed rule. Only sort
+		// when it misses, then resume at the next candidate in the same
+		// order and with the same comparison budget as a full sort.
+		if left > 0 && len(indexed) > 0 {
+			i := slices.Min(indexed)
+			if coveredBy(i) {
+				first = i
+			} else if len(indexed) > 1 {
+				slices.Sort(indexed)
+				lists = append([][]int{indexed[1:]}, lists...)
+			}
+		}
+		for _, l := range lists {
 			for _, i := range l {
 				if left == 0 || first >= 0 && i > first {
 					break
 				}
-				left--
-				if covers(d.Rules[i], b, func(h string) bool { return matches(i, h) }) {
+				if coveredBy(i) {
 					first = i
 					break
 				}
@@ -161,7 +185,9 @@ func lint(d Document, env Env, valid []bool, at []int) []Problem {
 		}
 	}
 
-	if p, ok := plainResolver(env, d.Text() != ""); ok {
+	// A rule always renders at least one nonempty line. Avoid reparsing
+	// the entire ACL merely to find out whether it has any text.
+	if p, ok := plainResolver(env, len(d.Rules) != 0 || d.Text() != ""); ok {
 		add(-1, p)
 	}
 	return ps

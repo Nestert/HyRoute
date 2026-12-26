@@ -496,3 +496,42 @@ func TestLintRepeatedAddress(t *testing.T) {
 		t.Fatalf("%d repeats found", dups)
 	}
 }
+
+type lintGeo struct {
+	testGeo
+	reads int
+}
+
+func (g *lintGeo) LoadGeoIP() (map[string]*v2geo.GeoIP, error) {
+	g.reads++
+	return g.testGeo.LoadGeoIP()
+}
+
+func TestLintSharesAddressMatcher(t *testing.T) {
+	d := Parse("reject(geoip:ru, tcp/443)\ndirect(geoip:ru, udp/53)\ndirect(5.1.2.3, tcp/443)\nreject(5.2.3.4, udp/53)")
+	_, valid, at := d.compile(Env{Geo: testGeo{}})
+	for range 2 {
+		geo := &lintGeo{}
+		other := map[int]int{}
+		for _, p := range lint(d, Env{Geo: geo}, valid, at) {
+			if p.Code == "shadowed" {
+				other[p.Rule] = *p.Other
+			}
+		}
+		if !maps.Equal(other, map[int]int{2: 0, 3: 1}) {
+			t.Fatalf("wrong covering rules: %v", other)
+		}
+		if geo.reads != 1 {
+			t.Fatalf("compiled the same address %d times in a single lint", geo.reads)
+		}
+	}
+}
+
+func BenchmarkLintRepeatedAddress(b *testing.B) {
+	d := Parse(strings.Repeat("reject(same.example.com)\ndirect(all)\n", 30000))
+	_, valid, at := d.compile(Env{})
+	b.ReportAllocs()
+	for b.Loop() {
+		lint(d, Env{}, valid, at)
+	}
+}
