@@ -187,8 +187,8 @@ func (s *Server) connect(c net.Conn, dst Addr) {
 
 // associate relays UDP datagrams for one client until the control
 // connection closes. The client talks to a socket on the control
-// connection's address (loopback for the stub); the remotes to another one
-// on any address: a socket bound to loopback cannot reach them.
+// connection's address (loopback for the stub); the remotes to wildcard
+// sockets, one per address family.
 func (s *Server) associate(c net.Conn) {
 	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: c.LocalAddr().(*net.TCPAddr).IP})
 	if err != nil {
@@ -196,37 +196,45 @@ func (s *Server) associate(c net.Conn) {
 		return
 	}
 	defer pc.Close()
-	out, err := net.ListenUDP("udp", nil)
-	if err != nil {
+	// On macOS a dual-stack wildcard socket can get a port already in
+	// use on IPv4 loopback. Its IPv4 replies then reach the other socket.
+	// A single-stack host can still use the available family.
+	out4, _ := net.ListenUDP("udp4", nil)
+	out6, _ := net.ListenUDP("udp6", nil)
+	if out4 == nil && out6 == nil {
 		reply(c, 1, Addr{})
 		return
 	}
-	defer out.Close()
 	reply(c, 0, AddrFromAddrPort(pc.LocalAddr().(*net.UDPAddr).AddrPort()))
 	_ = c.SetDeadline(time.Time{})
 	go func() {
 		io.Copy(io.Discard, c)
 		pc.Close()
-		out.Close()
 	}()
 	var client atomic.Pointer[net.UDPAddr]
-	go func() {
-		// Replies from the remotes: wrapped and sent to the client.
-		buf := make([]byte, 65535)
-		for {
-			n, from, err := out.ReadFromUDPAddrPort(buf)
-			if err != nil {
-				return
-			}
-			to := client.Load()
-			if to == nil {
-				continue
-			}
-			from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
-			hdr, _ := AppendAddr([]byte{0, 0, 0}, AddrFromAddrPort(from))
-			pc.WriteToUDP(append(hdr, buf[:n]...), to)
+	for _, out := range []*net.UDPConn{out4, out6} {
+		if out == nil {
+			continue
 		}
-	}()
+		defer out.Close()
+		go func() {
+			// Replies from the remotes: wrapped and sent to the client.
+			buf := make([]byte, 65535)
+			for {
+				n, from, err := out.ReadFromUDPAddrPort(buf)
+				if err != nil {
+					return
+				}
+				to := client.Load()
+				if to == nil {
+					continue
+				}
+				from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+				hdr, _ := AppendAddr([]byte{0, 0, 0}, AddrFromAddrPort(from))
+				pc.WriteToUDP(append(hdr, buf[:n]...), to)
+			}
+		}()
+	}
 	buf := make([]byte, 65535)
 	for {
 		n, from, err := pc.ReadFromUDP(buf)
@@ -245,7 +253,13 @@ func (s *Server) associate(c net.Conn) {
 		if err != nil {
 			continue
 		}
-		out.WriteToUDP(payload, ua)
+		out := out4
+		if ua.IP.To4() == nil {
+			out = out6
+		}
+		if out != nil {
+			out.WriteToUDP(payload, ua)
+		}
 	}
 }
 
