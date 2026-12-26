@@ -1,10 +1,65 @@
 package app
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/lardan099/hyroute/internal/rules"
+	"github.com/lardan099/hyroute/internal/store"
 )
+
+func TestChromeHelperAfterDomainMigration(t *testing.T) {
+	c := browserCtl(t)
+	p := c.Prefs()
+	p.BrowserRulesMigrated = true
+	if err := c.SavePrefs(p); err != nil {
+		t.Fatal(err)
+	}
+	legacy := rules.Rule{ID: "legacy", Name: BrowserRulePrefix + "example.com [google chrome]",
+		Apps:    []rules.AppMatch{{Pattern: "google chrome"}, {Pattern: "google chrome Helper"}},
+		Domains: []string{".example.com"}, Action: rules.Block}
+	manual := legacy
+	manual.ID, manual.Name = "manual", "Chrome"
+	edited := legacy
+	edited.ID, edited.Apps = "edited", []rules.AppMatch{{Pattern: "google chrome"}, {Pattern: "other"}}
+	global := rules.Rule{ID: "global", Domains: []string{"new.example"}, Action: rules.Direct}
+	cfg := rules.Config{DefaultAction: rules.Direct, Rules: []rules.Rule{manual, edited, global, legacy}}
+	if _, err := c.SaveRulesIn(EditGuard{}, cfg); err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.CreateRuleset(RulesetInput{Name: "Резерв", Config: &cfg}, SourceUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := c.Settings().Rules
+	failure := errors.New("write failed")
+	c.Store.TestRulesetsWrite = func(bool) error { return failure }
+	if _, err := c.MigrateBrowserRules(); !errors.Is(err, failure) || c.Prefs().ChromeHelperMigrated {
+		t.Fatalf("premature completion: %v", err)
+	}
+	c.Store.TestRulesetsWrite = nil
+	if n, err := c.MigrateBrowserRules(); n != 2 || err != nil {
+		t.Fatalf("retry: %d %v", n, err)
+	}
+	if b, err := c.Store.ReadRaw(store.ChromeHelperBackup); err != nil || !b.Exists {
+		t.Fatalf("no backup: %v", err)
+	}
+	restarted, _ := newCtlAt(t, c.Store)
+	saved, err := c.Store.LoadRulesets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range []rules.Config{restarted.Settings().Config, saved.Find(other.View.ID).Config} {
+		if len(profile.Rules) != 4 || !reflect.DeepEqual(profile.Rules[:3], before[:3]) ||
+			profile.Rules[3].ID != legacy.ID || browserWinner(profile, "", browserProc("Google Chrome Helper (Aperitif)"), "www.example.com") != 3 {
+			t.Fatalf("unexpected migration: %+v", profile.Rules)
+		}
+	}
+	if n, err := restarted.MigrateBrowserRules(); err != nil || n != 0 || !restarted.Prefs().ChromeHelperMigrated {
+		t.Fatalf("restart: %d %v", n, err)
+	}
+}
 
 // The window starts the native host as Google Chrome, but the sockets can
 // belong to either of the network helper executables.

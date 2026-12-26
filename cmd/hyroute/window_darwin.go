@@ -141,7 +141,9 @@ func updateSelf(svc string) error {
 		err = replaceBundle(filepath.Join(appStageDir, update.AppBundle), app)
 	}
 	if err == nil {
-		reopen(app)
+		if err := reopen(app); err != nil {
+			return err
+		}
 		os.Exit(0)
 	}
 	return appNotUpdated(svc, err)
@@ -153,9 +155,20 @@ func appNotUpdated(svc string, err error) error {
 		svc, version, err, svc, updateRepo)
 }
 
-// reopen opens app once this process is gone.
-func reopen(app string) {
-	exec.Command("/bin/sh", "-c", `sleep 2; /usr/bin/open "$0"`, app).Start()
+// Allow the service to restart, then wait for the old window to exit.
+// Otherwise open may just activate the instance that is quitting.
+const reopenScript = `
+sleep 4
+while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+exec "$2" "$0"
+`
+
+func reopen(app string) error {
+	cmd := exec.Command("/bin/sh", "-c", reopenScript, app, fmt.Sprint(os.Getpid()), "/usr/bin/open")
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("HyRoute обновлён. Откройте приложение вручную: %w", err)
+	}
+	return cmd.Process.Release()
 }
 
 func waitService() (net.Conn, error) {
@@ -212,7 +225,9 @@ func runWindow() {
 				}
 			}
 			if app != "" {
-				exec.Command("/bin/sh", "-c", `sleep 4; /usr/bin/open "$0"`, app).Start()
+				if err := reopen(app); err != nil {
+					alert(err.Error())
+				}
 			}
 			if ctx := b.context(); ctx != nil {
 				runtime.Quit(ctx)

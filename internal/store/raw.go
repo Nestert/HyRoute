@@ -14,6 +14,7 @@ type RawFile struct {
 }
 
 const BrowserRulesBackup = "browser-rules-before-update.hyroute-backup"
+const ChromeHelperBackup = "chrome-helper-before-update.hyroute-backup"
 
 // rawFiles are the data files ReadRaw and WriteRaw accept: fixed names,
 // never user input. Features register theirs here.
@@ -28,6 +29,7 @@ var rawFiles = map[string]bool{
 	"dns.json":           true, // dns (registered by backup)
 	"networks.json":      true, // netmodes (registered by backup)
 	BrowserRulesBackup:   true,
+	ChromeHelperBackup:   true,
 }
 
 // maxRawBytes bounds a raw read: far above any real data file.

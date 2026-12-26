@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/unix"
 
 	"github.com/lardan099/hyroute/internal/app"
 	"github.com/lardan099/hyroute/internal/core"
@@ -41,6 +43,7 @@ type GUI struct {
 	notice   string
 	quitOnce sync.Once
 	quitCh   chan struct{}
+	updating atomic.Bool
 
 	cli cliState // hyroutectl's socket (cli_darwin.go)
 }
@@ -152,22 +155,34 @@ const reconnectMarker = "reconnect-after-update"
 // then the service exits and launchd starts the new one. The windows and
 // the menu bar icon start their new versions.
 func (g *GUI) ApplyAppUpdate() error {
+	if !g.updating.CompareAndSwap(false, true) {
+		return errors.New("обновление уже устанавливается")
+	}
+	if err := g.applyAppUpdate(); err != nil {
+		g.updating.Store(false)
+		return err
+	}
+	// Keep the guard until launchd restarts us, including the exit delay.
+	return nil
+}
+
+func (g *GUI) applyAppUpdate() error {
 	dir, ver, err := g.ctl.ReadyUpdate()
 	if err != nil {
 		return err
 	}
 	bundle := filepath.Join(dir, update.AppBundle)
+	// A copy everyone can read: the window replaces its app from it when
+	// the service cannot, and an older app opened later updates itself.
+	// Prepare it before changing the service. Otherwise a copy error and
+	// a denied replacement leave the old window with no way to catch up.
+	if err := stageAppCopy(bundle); err != nil {
+		return fmt.Errorf("не удалось подготовить копию HyRoute.app: %w", err)
+	}
+	staged := filepath.Join(appStageDir, update.AppBundle)
 	exe := filepath.Join(bundle, "Contents", "MacOS", "HyRoute")
 	if err := installFiles(exe, filepath.Join(bundle, "Contents", "Resources")); err != nil {
 		return fmt.Errorf("файлы службы не обновлены: %w", err)
-	}
-	// A copy everyone can read: the window replaces its app from it when
-	// the service cannot, and an older app opened later updates itself.
-	staged := ""
-	if err := stageAppCopy(bundle); err != nil {
-		g.ctl.Log.Warn("HyRoute.app copy for the window not made", "err", err)
-	} else {
-		staged = filepath.Join(appStageDir, update.AppBundle)
 	}
 	target := g.win.appPath()
 	if target != "" {
@@ -198,7 +213,9 @@ func (g *GUI) ApplyAppUpdate() error {
 // stageAppCopy copies the verified bundle to appStageDir, readable by
 // everyone, writable by root only.
 func stageAppCopy(bundle string) error {
-	os.RemoveAll(appStageDir)
+	if err := os.RemoveAll(appStageDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(appStageDir, 0o755); err != nil {
 		return err
 	}
@@ -207,9 +224,10 @@ func stageAppCopy(bundle string) error {
 		os.RemoveAll(appStageDir)
 		return fmt.Errorf("ditto: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	exec.Command("/usr/sbin/chown", "-R", "0:0", appStageDir).Run()
-	exec.Command("/bin/chmod", "-R", "go-w,a+rX", appStageDir).Run()
-	return nil
+	if err := exec.Command("/usr/sbin/chown", "-R", "0:0", appStageDir).Run(); err != nil {
+		return fmt.Errorf("chown: %w", err)
+	}
+	return exec.Command("/bin/chmod", "-R", "go-w,a+rX", appStageDir).Run()
 }
 
 // dropStaleAppCopy removes a copy of another version than the service's.
@@ -229,11 +247,15 @@ func replaceBundle(src, target string) error {
 	if fi, err := os.Lstat(target); err != nil || !fi.IsDir() {
 		return errors.New("HyRoute.app не найден")
 	}
-	tmp, old := target+".new", target+".old"
-	os.RemoveAll(tmp)
-	os.RemoveAll(old)
+	// Keep the old bundle reachable even if the copy or swap fails.
+	// Fixed .new/.old names may already belong to the user.
+	dir, err := os.MkdirTemp(filepath.Dir(target), ".hyroute-update-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	tmp := filepath.Join(dir, update.AppBundle)
 	if out, err := exec.Command("/usr/bin/ditto", src, tmp).CombinedOutput(); err != nil {
-		os.RemoveAll(tmp)
 		return fmt.Errorf("ditto: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	// The app stays its user's, as the user put it there.
@@ -242,16 +264,7 @@ func replaceBundle(src, target string) error {
 			exec.Command("/usr/sbin/chown", "-R", fmt.Sprintf("%d:%d", st.Uid, st.Gid), tmp).Run()
 		}
 	}
-	if err := os.Rename(target, old); err != nil {
-		os.RemoveAll(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		os.Rename(old, target)
-		return err
-	}
-	os.RemoveAll(old)
-	return nil
+	return unix.RenamexNp(tmp, target, unix.RENAME_SWAP)
 }
 
 func (g *GUI) System() SystemInfo {

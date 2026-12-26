@@ -52,6 +52,9 @@ type Prefs struct {
 	Browser string `json:"browser,omitempty"`
 	// BrowserRulesMigrated records the one-time narrowing of old domain rules.
 	BrowserRulesMigrated bool `json:"browserRulesMigrated,omitempty"`
+	// ChromeHelperMigrated is independent: never re-scope domain rules
+	// the user created after BrowserRulesMigrated was set.
+	ChromeHelperMigrated bool `json:"chromeHelperMigrated,omitempty"`
 }
 
 // BrowserOn is Prefs.Browser for an extension allowed in.

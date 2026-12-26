@@ -277,9 +277,7 @@ func (g *GUI) ClearLogs() error { return g.ctl.ClearLogs() }
 func (g *GUI) Prefs() store.Prefs { return g.ctl.Prefs() }
 
 func (g *GUI) migrateBrowserRules() string {
-	if g.ctl.Prefs().BrowserRulesMigrated {
-		return ""
-	}
+	alreadyScoped := g.ctl.Prefs().BrowserRulesMigrated
 	count, err := g.ctl.MigrateBrowserRules()
 	if err != nil {
 		g.ctl.Log.Warn("browser rule migration incomplete", "err", err)
@@ -287,6 +285,10 @@ func (g *GUI) migrateBrowserRules() string {
 	}
 	if count == 0 {
 		return ""
+	}
+	if alreadyScoped {
+		g.ctl.Log.Info("Chrome extension rules updated", "rules", count, "backup", store.ChromeHelperBackup)
+		return fmt.Sprintf("В правила расширения Chrome добавлен Google Chrome Helper (Aperitif). Изменено правил %d. Прежние правила сохранены в резервной копии.", count)
 	}
 	g.ctl.Log.Info("domain rules scoped to Chrome", "rules", count, "backup", store.BrowserRulesBackup)
 	return fmt.Sprintf("В доменные правила добавлен Google Chrome. Изменено правил %d. Прежние правила сохранены в резервной копии.", count)
@@ -305,6 +307,7 @@ func (g *GUI) SavePrefs(p store.Prefs) error {
 		p.CLI = cur.CLI
 		p.Browser = cur.Browser
 		p.BrowserRulesMigrated = cur.BrowserRulesMigrated
+		p.ChromeHelperMigrated = cur.ChromeHelperMigrated
 		*cur = p
 		return nil
 	})
