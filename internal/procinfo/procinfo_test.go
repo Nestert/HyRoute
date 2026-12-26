@@ -232,3 +232,26 @@ func TestSiblingReusesPID(t *testing.T) {
 		}
 	}
 }
+
+func TestExecPathAndChildren(t *testing.T) {
+	f := newFake()
+	f.withCreated, f.fastCreated = true, true
+	f.set(10, "/a/tool", 1, 0)
+	sys := f.sys()
+	sys.ExecPath = func(pid uint32) string { return f.procs[pid].path }
+	c := NewCacheWith(sys)
+	initial := c.Get(10)
+	// Same PID, creation time and basename. A full-path rule must still
+	// distinguish the two programs.
+	f.set(10, "/b/tool", 1, 0)
+	if got := c.Get(10); got.Path != "/b/tool" || initial.Path != "/a/tool" {
+		t.Fatalf("old=%+v new=%+v", initial, got)
+	}
+	// A parent can exec again before its next child connects, without
+	// making a connection itself.
+	f.set(10, "/bin/launcher", 1, 0)
+	f.set(20, "/bin/worker", 2, 10)
+	if p := c.Get(20).Parent; p == nil || p.Path != "/bin/launcher" {
+		t.Fatalf("stale parent: %+v", p)
+	}
+}

@@ -1,5 +1,6 @@
 // Package procinfo resolves PIDs to executable paths with a cache keyed by
-// (pid, creation time), so PID reuse cannot attribute a flow to the wrong
+// (pid, creation time) and rechecked after exec on macOS, so PID reuse
+// or replacing a running image cannot attribute a new flow to the wrong
 // program, and keeps a process tree for rules that apply to child
 // processes. The tree remembers exited processes for a while: a launcher
 // that started a game and quit still counts as the game's parent.
@@ -60,6 +61,9 @@ type System struct {
 	// if it cannot be read, gone=true if no process has the PID. nil uses
 	// Query.
 	Created func(pid uint32) (created int64, ok, gone bool)
+	// ExecPath is set where exec can change the running program without
+	// changing either the PID or its creation time.
+	ExecPath func(pid uint32) string
 }
 
 type node struct {
@@ -92,8 +96,8 @@ func NewCacheWith(sys System) *Cache {
 
 // Get returns process info, querying the OS on a cache miss. A cached
 // entry is used only while the process under pid is still the one it
-// describes (same creation time): a freed PID is soon given to another
-// program, and Revalidate runs only every few seconds. An entry whose
+// describes: both PID reuse and an exec on macOS can change the program
+// before the next Revalidate, which runs every few seconds. An entry whose
 // process has exited is still returned: nothing else has the PID, so the
 // flow is that process's own. When the check itself fails (access denied)
 // the entry is not trusted: the PID may belong to another process.
@@ -102,7 +106,8 @@ func (c *Cache) Get(pid uint32) *Info {
 	in, ok := c.m[pid]
 	c.mu.Unlock()
 	if ok {
-		if created, alive, gone := c.created(pid); gone || alive && created == in.Created {
+		created, alive, gone := c.created(pid)
+		if gone || alive && created == in.Created && (c.sys.ExecPath == nil || c.sys.ExecPath(pid) == in.Path) {
 			return in
 		}
 	}
@@ -120,6 +125,9 @@ func (c *Cache) Get(pid uint32) *Info {
 		n = c.currentLocked(pid)
 	}
 	if n != nil && n.created == created {
+		if c.sys.ExecPath != nil {
+			n.path = path
+		}
 		in.Parent = c.parentLocked(n, 1)
 	}
 	c.m[pid] = in
@@ -156,13 +164,18 @@ func (c *Cache) parentLocked(child *node, depth int) *Info {
 // tell a sibling that took over a freed PID between two refreshes from
 // the process that had it (same parent, still running); for such a node
 // the creation time is queried, and a different one replaces the node.
+// Where exec is possible, check live ancestors too: the parent may have
+// changed programs without opening any connections of its own.
 func (c *Cache) currentLocked(pid uint32) *node {
 	n := c.tree[pid]
-	if n == nil || n.timed || !n.alive {
+	if n == nil || !n.alive || n.timed && c.sys.ExecPath == nil {
 		return n
 	}
 	path, created, ok := c.sys.Query(pid)
 	if !ok || created == n.created {
+		if ok && c.sys.ExecPath != nil {
+			n.path = path
+		}
 		return n
 	}
 	n = &node{path: path, created: created, ppid: n.ppid, lastSeen: n.lastSeen, alive: true}
@@ -218,7 +231,7 @@ func (c *Cache) refreshLocked() {
 }
 
 // Revalidate drops cached entries whose process exited or whose PID now
-// belongs to a different process (creation time changed).
+// belongs to a different process or runs a different executable.
 func (c *Cache) Revalidate() {
 	c.mu.Lock()
 	snapshot := make(map[uint32]*Info, len(c.m))
@@ -227,8 +240,8 @@ func (c *Cache) Revalidate() {
 	}
 	c.mu.Unlock()
 	for pid, in := range snapshot {
-		_, created, ok := c.sys.Query(pid)
-		if !ok || created != in.Created {
+		path, created, ok := c.sys.Query(pid)
+		if !ok || created != in.Created || c.sys.ExecPath != nil && path != in.Path {
 			c.mu.Lock()
 			if c.m[pid] == in {
 				delete(c.m, pid)
