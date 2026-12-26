@@ -68,11 +68,14 @@ type Engine struct {
 	hostRoutes map[netip.Addr]defaultRoute
 	serverIPs  []netip.Addr
 	routes6    bool
+	// A partial pair stays in place until the missing half succeeds.
+	pending6 []string
 	// scoped4 and scoped6 are the scoped default routes HyRoute added on
 	// the physical interface (see syncScopedLocked).
-	scoped4, scoped6 defaultRoute
-	dnsCapture       bool
-	dnsRoutes        []netip.Addr
+	scoped4, scoped6         defaultRoute
+	retryScope4, retryScope6 bool
+	dnsCapture               bool
+	dnsRoutes                []netip.Addr
 
 	bound4, bound6 atomic.Int32 // physical interface indexes for IP_BOUND_IF
 
@@ -191,7 +194,7 @@ func (e *Engine) Start() error {
 // routeAllLocked adds the routes that send the internet into the device,
 // after the server routes (already known servers keep reaching Hysteria).
 func (e *Engine) routeAllLocked() error {
-	e.syncScopedLocked()
+	e.syncScopedLocked(true, run)
 	e.syncHostRoutesLocked()
 	if e.dnsCapture {
 		e.syncDNSRoutesLocked()
@@ -202,7 +205,7 @@ func (e *Engine) routeAllLocked() error {
 			return fmt.Errorf("маршрут через %s не добавлен: %w", name, err)
 		}
 	}
-	e.addRoutes6Locked()
+	e.addRoutes6Locked(run)
 	return nil
 }
 
@@ -210,23 +213,25 @@ func (e *Engine) routeAllLocked() error {
 // IPv6 default: at the start, or later, once one appears (a network
 // change, an RA after the connect). Without the routes IPv6 would leave by
 // the physical default, past the rules.
-func (e *Engine) addRoutes6Locked() {
+func (e *Engine) addRoutes6Locked(run func(string, ...string) error) {
 	if e.routes6 || !e.dev.v6 || e.def6.Index == 0 {
 		return
 	}
-	nets := []string{"::/1", "8000::/1"}
-	for _, n := range nets {
-		// Half of the pair may be there from a try that failed.
-		run("/sbin/route", "-q", "-n", "delete", "-inet6", n, "-interface", e.dev.name)
+	nets := e.pending6
+	if len(nets) == 0 {
+		nets = []string{"::/1", "8000::/1"}
 	}
-	ok := true
+	var failed []string
 	for _, n := range nets {
 		if err := run("/sbin/route", "-q", "-n", "add", "-inet6", n, "-interface", e.dev.name); err != nil {
-			e.log.Warn("IPv6 route not added; IPv6 goes direct", "err", err)
-			ok = false
+			if len(e.pending6) == 0 {
+				e.log.Warn("IPv6 route not added; traffic may go direct until retry", "route", n, "err", err)
+			}
+			failed = append(failed, n)
 		}
 	}
-	e.routes6 = ok
+	e.pending6 = failed
+	e.routes6 = len(failed) == 0
 }
 
 // refreshNetLocked reads the physical defaults and binds new direct
@@ -246,8 +251,12 @@ func (e *Engine) refreshNetLocked() bool {
 // the primary one, whose sockets look up the unscoped routes, and those
 // lead into the device. Without it the relay's Direct dials and the
 // forwarder's UDP fail with "network is unreachable".
-func (e *Engine) syncScopedLocked() {
-	sync := func(have *defaultRoute, want defaultRoute, v6 bool) {
+func (e *Engine) syncScopedLocked(changed bool, run func(string, ...string) error) {
+	sync := func(have *defaultRoute, want defaultRoute, v6 bool, retry *bool) {
+		if !changed && !*retry {
+			return
+		}
+		*retry = false
 		if *have == want {
 			return
 		}
@@ -265,11 +274,14 @@ func (e *Engine) syncScopedLocked() {
 		case strings.Contains(err.Error(), "File exists"):
 			// The system's own (a secondary interface): not ours to remove.
 		default:
-			e.log.Warn("scoped default route not added; direct connections may fail", "err", err)
+			*retry = true
+			if changed {
+				e.log.Warn("scoped default route not added; direct connections may fail", "err", err)
+			}
 		}
 	}
-	sync(&e.scoped4, e.def4, false)
-	sync(&e.scoped6, e.def6, true)
+	sync(&e.scoped4, e.def4, false, &e.retryScope4)
+	sync(&e.scoped6, e.def6, true, &e.retryScope6)
 }
 
 func scopedArgs(op string, via defaultRoute, v6 bool) []string {
@@ -626,14 +638,19 @@ func (e *Engine) watchNetwork() {
 	if e.failed.Load() || !e.running.Load() {
 		return
 	}
-	if e.refreshNetLocked() {
+	changed := e.refreshNetLocked()
+	if changed {
 		e.log.Info("network changed", "v4", e.def4.Name, "gw4", e.def4.Gateway, "v6", e.def6.Name)
 		e.fwd.reset()
-		e.syncScopedLocked()
+	}
+	// A route command may fail while a new gateway is coming up. The
+	// next check sees the same gateway, but must still finish the work.
+	e.syncScopedLocked(changed, run)
+	if changed {
 		e.syncHostRoutesLocked()
-		e.addRoutes6Locked() // after the servers' routes, as at the start
 		e.SysDNS.Kick()
 	}
+	e.addRoutes6Locked(run) // after the servers' routes, as at the start
 	if e.dnsCapture {
 		e.syncDNSRoutesLocked()
 	}
@@ -669,7 +686,7 @@ func (e *Engine) teardown() {
 	}
 	e.hostRoutes = map[netip.Addr]defaultRoute{}
 	e.def4, e.def6 = defaultRoute{}, defaultRoute{}
-	e.syncScopedLocked()
+	e.syncScopedLocked(true, run)
 	if e.dev != nil {
 		for _, a := range e.dnsRoutes {
 			run("/sbin/route", "-q", "-n", "delete", famFlag(a), "-host", a.String(), "-interface", e.dev.name)
