@@ -184,6 +184,9 @@ func (c *Controller) acquire(p hysteria.Profile) (*tunnels.Endpoint, func()) {
 }
 
 func waitConnected(ep *tunnels.Endpoint, timeout time.Duration, core string) (hysteria.Status, error) {
+	if ep == nil {
+		return hysteria.Status{}, errors.New("проверка прервана при отключении")
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		st := ep.Status()
