@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute backup plan debounce check</title>
+<!-- Run after npm run build; serve frontend/ on localhost. The bridge
+     is simulated: no backup is opened or restored on the host. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="1024" height="760"></iframe>
+<script type="module">
+  function fixture() {
+    const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1'], ['hyroute.page', 'logs']]);
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    window.plans = [];
+    const preview = {
+      token: 'test', fileName: 'fixture.hyroute-backup', app: '1', created: '', secrets: true, newer: false, legacy: false, unknown: [],
+      sections: [{key:'rules',title:'Правила',detail:'fixture',items:[],more:0,modes:['replace','add'],default:true}],
+    };
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, args) => {
+        switch (method) {
+          case 'Status': return {state:'disconnected',settingsRev:1,loadError:'Fixture only',tunnels:[],warnings:[]};
+          case 'Platform': return 'windows';
+          case 'StartupNotice': return '';
+          case 'Updates': return {};
+          case 'Profiles': case 'Logs': return [];
+          case 'Groups': return {groups:[]};
+          case 'OpenBackup': return {token:'test',fileName:preview.fileName,encrypted:false,preview};
+          case 'CloseBackup': return null;
+          case 'PlanBackup': return new Promise((resolve,reject) => window.plans.push({choice:args[1].sections,resolve,reject}));
+          default: throw Error('Unavailable in backup fixture: ' + method);
+        }
+      },
+    }}};
+  }
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const failures = [];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const check = (condition, name) => { if (!condition) failures.push(name); };
+  async function until(fn) {
+    for(let i=0;i<100;i++) { if(fn()) return; await wait(20); }
+    throw Error('Fixture timed out');
+  }
+  const makePlan = text => ({lines:[{key:'rules',text,parts:[]}],warnings:[],digest:text});
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+      .replace('<head>', '<head><script>(' + fixture.toString() + ')()<\/script>');
+    await loaded;
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    const find = text => Array.from(doc.querySelectorAll('button')).find(el => el.textContent.trim() === text);
+    const dialog = () => doc.querySelector('[role=dialog]');
+    const apply = () => find('Восстановить');
+    const has = text => dialog().textContent.includes(text);
+    await until(() => find('Восстановить из копии…'));
+    find('Восстановить из копии…').click();
+    await until(() => win.plans.length === 1 && apply());
+    check(win.plans[0].choice.rules === 'replace', 'Initial request uses Replace');
+    find('Добавить к текущим').click();
+    await wait(20);
+    check(apply().disabled, 'Changing choice disables Restore immediately');
+    // Complete the old request inside the 150ms debounce of the new choice.
+    // It must neither display a previous plan nor re-enable the action.
+    win.plans[0].resolve(makePlan('OLD REPLACE PLAN'));
+    await wait(20);
+    check(!has('OLD REPLACE PLAN'), 'Old plan is not displayed during debounce');
+    check(apply().disabled, 'Old plan cannot re-enable Restore');
+    await until(() => win.plans.length === 2);
+    check(win.plans[1].choice.rules === 'add', 'New request uses Add');
+    win.plans[1].resolve(makePlan('CURRENT ADD PLAN'));
+    await wait(20);
+    check(has('CURRENT ADD PLAN') && !apply().disabled, 'Current plan enables Restore');
+    find('Заменить').click();
+    await until(() => win.plans.length === 3);
+    find('Добавить к текущим').click();
+    await wait(20);
+    win.plans[2].reject(Error('OLD REQUEST ERROR'));
+    await wait(20);
+    check(!has('OLD REQUEST ERROR'), 'Obsolete error is not displayed');
+    check(apply().disabled, 'Restore stays disabled until current plan');
+    await until(() => win.plans.length === 4);
+    win.plans[3].reject(Error('CURRENT REQUEST ERROR'));
+    await wait(20);
+    check(has('CURRENT REQUEST ERROR') && apply().disabled, 'Current error displayed without enabling Restore');
+    find('Заменить').click();
+    await wait(20);
+    check(!has('CURRENT REQUEST ERROR'), 'Changing choice clears previous error');
+    await until(() => win.plans.length === 5);
+    win.plans[4].resolve(makePlan('FINAL REPLACE PLAN'));
+    await wait(20);
+    check(has('FINAL REPLACE PLAN') && !apply().disabled, 'Recovery displays current plan');
+    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: 11 backup plan checks';
+    result.dataset.done = 'yes';
+  } catch(e) {
+    result.textContent = 'ERROR: ' + e;
+    result.dataset.done = 'yes';
+  }
+</script>
