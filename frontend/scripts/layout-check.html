@@ -10,7 +10,7 @@
   // page shares an origin with a developer's regular browser preview.
   function fixture(step) {
     const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1']]);
-    if (step) store.set('hyroute.setup.step', step);
+    if (step && step !== 'update') store.set('hyroute.setup.step', step);
     Object.defineProperty(window, 'localStorage', {
       value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
     });
@@ -25,11 +25,19 @@
       Groups: { groups: [] }, Profiles: [{ id: 's', name, main: true, server, protocol: 'hysteria2', usedBy: [] }],
       Proxies: [{ id: 'p', name, profile: 's', addresses: ['127.0.0.1:1080'] }],
     };
+    if (step === 'update') {
+      data.Updates = new Promise(resolve => {
+        window.offerUpdate = () => resolve({
+          current: '1.0.0', app: { version: '1.1.0', size: 30000000, notes: (name + '\n').repeat(40) },
+        });
+      });
+      data.SkipAppVersion = null;
+    }
     window.go = { main: { Bridge: {
       Mode: async () => 'normal',
       Call: async (method) => {
         if (!(method in data)) throw Error('Unavailable in layout fixture: ' + method);
-        return structuredClone(data[method]);
+        return structuredClone(await data[method]);
       },
     } } };
   }
@@ -120,6 +128,27 @@
     await load('mode');
     const nav = frame.contentDocument.querySelector('.wz .nav');
     if (nav.scrollWidth > nav.clientWidth + 1) failures.push('Wizard footer overflow');
+
+    frame.width = 900;
+    frame.height = 522;
+    await load('update');
+    const win = frame.contentWindow;
+    const power = win.document.querySelector('button.power');
+    power.focus();
+    win.offerUpdate();
+    await wait();
+    const offer = win.document.querySelector('.dialog');
+    if (!offer) throw Error('Update offer missing');
+    power.focus();
+    if (!offer.contains(win.document.activeElement) || win.document.activeElement.matches('button')) {
+      failures.push('Update can activate a background control or select an action without user input');
+    }
+    if (offer.querySelector('.end').getBoundingClientRect().bottom > offer.getBoundingClientRect().bottom) {
+      failures.push('Update actions clipped');
+    }
+    offer.querySelector('.end button').click();
+    await wait();
+    if (win.document.activeElement !== power) failures.push('Focus not restored after postponing the update');
   } catch (error) {
     failures.push(error.message);
   }
