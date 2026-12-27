@@ -136,7 +136,7 @@ type Server struct {
 	port   uint16
 	lns    []net.Listener
 	mu     sync.Mutex
-	conns  map[net.Conn]*nat.Entry // the entry of a client or upstream connection; nil before the NAT lookup
+	conns  map[net.Conn]trackedConn
 	wg     sync.WaitGroup
 	done   chan struct{}
 	ctx    context.Context // canceled by Abort: interrupts pending dials
@@ -163,7 +163,7 @@ func (s *Server) Start(port uint16) error {
 	if len(s.ListenIPs) == 0 {
 		s.ListenIPs = []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()}
 	}
-	s.conns = make(map[net.Conn]*nat.Entry)
+	s.conns = make(map[net.Conn]trackedConn)
 	s.done = make(chan struct{})
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	tries := 1
@@ -311,14 +311,14 @@ func (s *Server) serve(ln net.Listener) {
 			continue
 		}
 		retry = 0
-		if !s.track(c, true) {
+		if !s.track(s.ctx, c, trackedConn{}) {
 			Reset(c)
 			continue
 		}
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			defer s.track(c, false)
+			defer s.untrack(c)
 			defer func() {
 				if r := recover(); r != nil {
 					s.Log.Error("relay: panic in connection handler", "panic", r)
@@ -330,40 +330,41 @@ func (s *Server) serve(ln net.Listener) {
 	}
 }
 
-func (s *Server) track(c net.Conn, add bool) bool {
+type trackedConn struct {
+	entry  *nat.Entry         // nil before the client's NAT lookup
+	cancel context.CancelFunc // client only, also cancels pending dials and DNS work
+}
+
+// Publish the entry and check cancellation under the same lock as
+// AbortWhere. A dial that completes after the reset cannot escape it.
+func (s *Server) track(ctx context.Context, c net.Conn, state trackedConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if add {
-		select {
-		case <-s.done:
-			return false
-		default:
-		}
-		s.conns[c] = nil
-	} else {
-		delete(s.conns, c)
+	if s.ctx.Err() != nil || ctx.Err() != nil {
+		return false
 	}
+	s.conns[c] = state
 	return true
 }
 
-// setEntry records the NAT entry of a tracked connection (AbortWhere).
-func (s *Server) setEntry(c net.Conn, e *nat.Entry) {
+func (s *Server) untrack(c net.Conn) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.conns[c]; ok {
-		s.conns[c] = e
-	}
+	delete(s.conns, c)
+	s.mu.Unlock()
 }
 
-// AbortWhere resets every tracked connection, application and upstream
-// side, whose entry pred matches (dns: the DNS-mode connections when DNS
+// AbortWhere cancels pending work and resets both sides of every tracked
+// connection whose entry pred matches (dns: the DNS-mode connections when DNS
 // capture goes, the browsers' DoH connections). Call it while the filters
 // still reflect the resets to the applications.
 func (s *Server) AbortWhere(pred func(*nat.Entry) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for c, e := range s.conns {
-		if e != nil && pred(e) {
+	for c, state := range s.conns {
+		if state.entry != nil && pred(state.entry) {
+			if state.cancel != nil {
+				state.cancel()
+			}
 			Reset(c)
 		}
 	}
@@ -388,9 +389,14 @@ func (s *Server) handle(c net.Conn) {
 			s.OnDone(res)
 		}
 	}()
-	s.setEntry(c, e)
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	if !s.track(ctx, c, trackedConn{entry: e, cancel: cancel}) {
+		Reset(c)
+		return
+	}
 	if e.Mode == nat.DNS { // dns
-		s.serveDNS(c, e, &res)
+		s.serveDNS(ctx, c, e, &res)
 		return
 	}
 
@@ -449,7 +455,7 @@ func (s *Server) handle(c net.Conn) {
 	if action != rules.Direct {
 		res.Profile = profile
 	}
-	up, tun, fail, err := s.dialRoute(s.ctx, e, action, profile, remoteName)
+	up, tun, fail, err := s.dialRoute(ctx, e, action, profile, remoteName)
 	switch {
 	case err != nil && fail == failStopping:
 		// stats: a Disconnect is neither a failed dial nor a server
@@ -480,13 +486,7 @@ func (s *Server) handle(c net.Conn) {
 			defer func() { cnt.NoteTraffic(res.Sent, 0) }()
 		}
 	}
-	if !s.track(up, true) {
-		Reset(up)
-		Reset(c)
-		return
-	}
-	defer s.track(up, false)
-	s.setEntry(up, e)
+	defer s.untrack(up)
 	s.setOutcome(e, "relayed")
 	if len(head) > 0 {
 		if _, err := up.Write(head); err != nil {
@@ -655,17 +655,13 @@ func (s *Server) sniff(c net.Conn, e *nat.Entry) (head []byte, host string, src 
 	return buf, "", rules.SrcNone, stage
 }
 
-// outcomeStopping: the dial failed because the relay is stopping
-// (Disconnect, exit). flows.View.Settled and Failed interpret the outcome
+// outcomeStopping: the relay canceled this dial (disconnect, server reset
+// or exit). flows.View.Settled and Failed interpret the outcome
 // strings: such a flow is never counted by the statistics.
 const outcomeStopping = "aborted: stopping"
 
-// failStopping is dialRoute's fail when the dial ended because the relay
-// is stopping.
+// failStopping is dialRoute's fail when the relay canceled the dial.
 const failStopping = "stopping"
-
-// stopping reports that Close cancelled the relay's dials.
-func (s *Server) stopping() bool { return s.ctx.Err() != nil }
 
 func (s *Server) setOutcome(e *nat.Entry, o string) {
 	if e.Rec != nil {
@@ -768,15 +764,18 @@ func (c *appConn) NetConn() net.Conn { return c.Conn }
 // the caller's): Direct from the application's address, Tunnel through
 // profile's Hysteria (remoteName: the name the tunnel may resolve instead
 // of the address), never direct. The dial is bounded by DialTimeout and
-// canceled by Abort. The Direct and Tunnel counters are kept here; fail
+// canceled by Abort or AbortWhere. It tracks the upstream until the caller
+// untracks it. The Direct and Tunnel counters are kept here; fail
 // says why a dial failed ("direct dial failed", "tunnel unavailable",
-// "socks5 connect failed"; failStopping when the relay stops, stats).
+// "socks5 connect failed"; failStopping on reset or shutdown, stats).
 func (s *Server) dialRoute(parent context.Context, e *nat.Entry, action rules.Action, profile, remoteName string) (up net.Conn, tun Tunnel, fail string, err error) {
 	timeout := s.DialTimeout
 	if timeout == 0 {
 		timeout = 10 * time.Second
 	}
-	// Abort cancels the dial: Close must not wait for a dead upstream.
+	if err := parent.Err(); errors.Is(err, context.Canceled) {
+		return nil, nil, failStopping, err
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	if action == rules.Direct {
@@ -785,40 +784,43 @@ func (s *Server) dialRoute(parent context.Context, e *nat.Entry, action rules.Ac
 			dial = dialFrom
 		}
 		up, err = dial(ctx, e.Flow.Src.Addr(), e.Flow.Dst)
-		if err != nil && s.stopping() {
-			return nil, nil, failStopping, err // stats
+	} else {
+		if s.Tunnel != nil {
+			tun = s.Tunnel(profile)
 		}
-		if err != nil {
-			return nil, nil, "direct dial failed", err
+		if tun == nil || !tun.Available() {
+			if cnt, ok := tun.(Counting); ok {
+				cnt.NoteRejected()
+			}
+			return nil, tun, "tunnel unavailable", errTunnelUnavailable
 		}
-		s.Direct.Add(1)
-		return up, nil, "", nil
-	}
-	if s.Tunnel != nil {
-		tun = s.Tunnel(profile)
-	}
-	if tun == nil || !tun.Available() {
-		if cnt, ok := tun.(Counting); ok {
-			cnt.NoteRejected()
+		dst := socks5.AddrFromAddrPort(e.Flow.Dst)
+		if remoteName != "" && s.PreferRemoteDNS {
+			dst.Host = remoteName // name from SNI/Host only
 		}
-		return nil, tun, "tunnel unavailable", errTunnelUnavailable
-	}
-	dst := socks5.AddrFromAddrPort(e.Flow.Dst)
-	if remoteName != "" && s.PreferRemoteDNS {
-		dst.Host = remoteName // name from SNI/Host only
-	}
-	up, err = tun.Dial(ctx, dst)
-	if err != nil && s.stopping() {
-		// stats: a Disconnect is not a server refusal.
-		return nil, tun, failStopping, err
+		up, err = tun.Dial(ctx, dst)
 	}
 	if err != nil {
+		if errors.Is(parent.Err(), context.Canceled) {
+			return nil, tun, failStopping, err
+		}
+		if action == rules.Direct {
+			return nil, nil, "direct dial failed", err
+		}
 		if cnt, ok := tun.(Counting); ok {
 			cnt.NoteRejected()
 		}
 		return nil, tun, "socks5 connect failed", err
 	}
-	s.Tunneled.Add(1)
+	if !s.track(parent, up, trackedConn{entry: e}) {
+		Reset(up)
+		return nil, tun, failStopping, net.ErrClosed
+	}
+	if action == rules.Direct {
+		s.Direct.Add(1)
+	} else {
+		s.Tunneled.Add(1)
+	}
 	return up, tun, "", nil
 }
 
@@ -831,7 +833,7 @@ var (
 // for queries passed on unchanged. Upstreams it opened are tracked (Abort
 // and AbortWhere reset them) and closed when it returns; res.Route is the
 // last route used ("" when nothing was passed on).
-func (s *Server) serveDNS(c net.Conn, e *nat.Entry, res *Result) {
+func (s *Server) serveDNS(parent context.Context, c net.Conn, e *nat.Entry, res *Result) {
 	res.Stage = "dns"
 	if s.ServeDNS == nil {
 		Reset(c)
@@ -840,7 +842,7 @@ func (s *Server) serveDNS(c net.Conn, e *nat.Entry, res *Result) {
 	var ups []net.Conn
 	defer func() {
 		for _, up := range ups {
-			s.track(up, false)
+			s.untrack(up)
 			up.Close()
 		}
 	}()
@@ -856,15 +858,10 @@ func (s *Server) serveDNS(c net.Conn, e *nat.Entry, res *Result) {
 			s.Log.Debug("relay: DNS pass-through dial failed", "route", r.Action.String(), "reason", fail, "err", err)
 			return nil, err
 		}
-		if !s.track(up, true) {
-			Reset(up)
-			return nil, net.ErrClosed
-		}
-		s.setEntry(up, e)
 		ups = append(ups, up)
 		res.Route, res.Profile = r.Action.String(), r.Profile
 		return up, nil
 	}
-	s.ServeDNS(s.ctx, e, c, pass)
+	s.ServeDNS(parent, e, c, pass)
 	c.Close()
 }
