@@ -546,6 +546,76 @@ func TestSupervisorRestartsWhenServerLost(t *testing.T) {
 	}
 }
 
+// A failed filter update must not advance either the reported addresses
+// or the comparison baseline. DNS can keep returning the same answer.
+func TestSupervisorRetryServerIPs(t *testing.T) {
+	for _, pin := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pinned=%v", pin), func(t *testing.T) {
+			p := Profile{Host: "hy.example", Ports: "443", Auth: "x", PinServerIP: pin}
+			s, ch, _ := newSupervisor(t, "ok", p)
+			s.ReResolveEvery = 20 * time.Millisecond
+			a := netip.MustParseAddr("198.51.100.1")
+			b := netip.MustParseAddr("198.51.100.2")
+			c := netip.MustParseAddr("2001:db8::3")
+			initial, want := []netip.Addr{a, b}, []netip.Addr{a, c}
+			if !pin {
+				want = []netip.Addr{a, b, c}
+			}
+			var sets [][]netip.Addr
+			s.SetServerIPs = func(ips []netip.Addr) error {
+				sets = append(sets, slices.Clone(ips))
+				if len(sets) == 2 {
+					return fmt.Errorf("temporary filter error")
+				}
+				return nil
+			}
+			done := make(chan [][]netip.Addr, 1)
+			var afterFailure, afterRetry []netip.Addr
+			n := 0
+			s.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+				n++
+				switch n {
+				case 1:
+					return slices.Clone(initial), nil
+				case 3:
+					afterFailure = s.Status().ServerIPs
+				case 4:
+					afterRetry = s.Status().ServerIPs
+				case 5:
+					// Dropping the pinned address must not change the
+					// effective set or cause another filter update.
+					return []netip.Addr{c}, nil
+				case 6:
+					done <- slices.Clone(sets)
+				}
+				return []netip.Addr{a, c}, nil
+			}
+			if err := s.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Stop()
+			waitState(t, ch, Connected)
+			select {
+			case got := <-done:
+				if !reflect.DeepEqual(got, [][]netip.Addr{initial, want, want}) {
+					t.Errorf("exclusions: got %v, want %v followed by %v twice", got, initial, want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing DNS refresh")
+			}
+			if !slices.Equal(afterFailure, initial) {
+				t.Errorf("published rejected addresses: %v", afterFailure)
+			}
+			if !slices.Equal(afterRetry, want) {
+				t.Errorf("unchanged DNS answer did not retry the update: %v", afterRetry)
+			}
+			if st := s.Status(); !slices.Equal(st.ServerIPs, want) || st.Restarts != 0 || st.State != Connected {
+				t.Errorf("after retry: servers=%v state=%v restarts=%d", st.ServerIPs, st.State, st.Restarts)
+			}
+		})
+	}
+}
+
 // Without a pinned IP Hysteria resolves the host itself and may still use
 // any address seen during the run: re-resolving only grows the exclusion.
 func TestSupervisorReResolveWithoutPinOnlyGrows(t *testing.T) {
