@@ -163,14 +163,26 @@ func (s *udpSession) connect(ctx context.Context) {
 		s.c.Log.Warn("UDP associate failed", "local", s.local, "err", err)
 		return
 	}
-	s.assoc, s.state = a, sessReady
-	q := s.queue
+	s.assoc = a
+	go s.read(a)
+	// Keep senders on the bounded startup queue until the last queued
+	// write completes. A new packet must not overtake an earlier one.
+	// Read replies meanwhile, even when senders keep refilling the queue.
+	for len(s.queue) > 0 && s.state == sessConnecting {
+		d := s.queue[0]
+		s.queue[0] = queuedDatagram{}
+		s.queue = s.queue[1:]
+		s.mu.Unlock()
+		s.write(a, d.payload, d.dst, d.rec)
+		s.mu.Lock()
+	}
+	if s.state == sessConnecting {
+		s.state = sessReady
+	} else if len(s.queue) > 0 {
+		s.c.UDPDropped.Add(int64(len(s.queue)))
+	}
 	s.queue = nil
 	s.mu.Unlock()
-	for _, d := range q {
-		s.write(a, d.payload, d.dst, d.rec)
-	}
-	go s.read(a)
 }
 
 func (s *udpSession) read(a *socks5.UDPAssoc) {
@@ -179,7 +191,7 @@ func (s *udpSession) read(a *socks5.UDPAssoc) {
 		n, from, err := a.ReadFrom(buf)
 		if err != nil {
 			s.mu.Lock()
-			if s.state == sessReady {
+			if s.state == sessReady || s.state == sessConnecting {
 				// The association ended (Hysteria restarted): the next
 				// datagram opens a new one.
 				s.state, s.failedAt = sessFailed, time.Time{}
