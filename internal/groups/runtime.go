@@ -165,7 +165,8 @@ type Runtime struct {
 	now   func() time.Time
 	randN func(n int) int
 
-	defs atomic.Pointer[compiled]
+	defs      atomic.Pointer[compiled]
+	udpHealth atomic.Uint64
 
 	mu    sync.Mutex
 	grp   map[string]*groupState
@@ -407,6 +408,26 @@ func (r *Runtime) serverHealthyLocked(id string, now time.Time) bool {
 	return true
 }
 
+// UDPHealthVersion changes when a probe or a connection streak can
+// alter the set of healthy targets. Busy sockets can check it without
+// locking the selector on every datagram.
+func (r *Runtime) UDPHealthVersion() uint64 { return r.udpHealth.Load() }
+
+// UDPHealthy uses the same health criteria as a new UDP pick, without
+// choosing another member (in particular, without advancing round-robin).
+func (r *Runtime) UDPHealthy(group, member string) bool {
+	if group == "" {
+		return r.ServerHealthy(member)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.defs.Load().groups[group]
+	if g == nil || indexOf(g.Members, member) < 0 {
+		return true // a definition change alone does not move an existing flow
+	}
+	return r.evalMember(g, member, true, modeUDP, r.now()).healthy
+}
+
 // anyPeerOK: another server's probe passed since, recently.
 func (r *Runtime) anyPeerOK(id string, since, now time.Time) bool {
 	window := ProbePeerWindow * r.every
@@ -444,23 +465,27 @@ type eval struct {
 	probeBad                bool
 }
 
+func (r *Runtime) evalMember(g *Group, id string, usable bool, m mode, now time.Time) eval {
+	st := r.state(id)
+	e := eval{usable: usable, streak: r.streakState(st, g.SwitchAfterErrors, m, now), probeBad: r.probeBad(id, st, now)}
+	e.healthy = e.usable && !e.probeBad && e.streak != stPenalised
+	// Stable: up, and no penalty or failed probe for RevertAfter (a
+	// member that just failed is not taken back at once).
+	since := st.upSince
+	if st.recoveredAt.After(since) {
+		since = st.recoveredAt
+	}
+	if f := st.lastFail(); f.After(since) {
+		since = f
+	}
+	e.stable = e.healthy && !st.upSince.IsZero() && now.Sub(since) >= RevertAfter
+	return e
+}
+
 func (r *Runtime) evalLocked(g *Group, us []bool, m mode, now time.Time) []eval {
 	out := make([]eval, len(g.Members))
 	for i, id := range g.Members {
-		st := r.state(id)
-		e := eval{usable: us[i], streak: r.streakState(st, g.SwitchAfterErrors, m, now), probeBad: r.probeBad(id, st, now)}
-		e.healthy = e.usable && !e.probeBad && e.streak != stPenalised
-		// Stable: up, and no penalty or failed probe for RevertAfter (a
-		// member that just failed is not taken back at once).
-		since := st.upSince
-		if st.recoveredAt.After(since) {
-			since = st.recoveredAt
-		}
-		if f := st.lastFail(); f.After(since) {
-			since = f
-		}
-		e.stable = e.healthy && !st.upSince.IsZero() && now.Sub(since) >= RevertAfter
-		out[i] = e
+		out[i] = r.evalMember(g, id, us[i], m, now)
 	}
 	return out
 }
@@ -764,6 +789,9 @@ func (r *Runtime) NoteDial(member, dst string, err error) {
 	wasOK := r.serverHealthyLocked(member, now)
 	st := r.stateFor(member)
 	if err == nil {
+		if st.streak > 0 {
+			r.udpHealth.Add(1)
+		}
 		if !st.trialAt.IsZero() || st.streak >= 2 {
 			st.recoveredAt = now
 		}
@@ -791,6 +819,9 @@ func (r *Runtime) NoteDial(member, dst string, err error) {
 	}
 	n := st.streak
 	down := wasOK && !r.serverHealthyLocked(member, now)
+	if down || len(logs) > 0 {
+		r.udpHealth.Add(1)
+	}
 	r.mu.Unlock()
 	for _, g := range logs {
 		r.Log.Info("server group: member skipped after N failed connections", "group", g, "member", r.name(member), "n", n)
@@ -852,6 +883,7 @@ func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
 			}
 		}
 	}
+	r.udpHealth.Add(1)
 	// A passed probe can make another server's earlier failures count.
 	for id, ok := range was {
 		if ok && !r.serverHealthyLocked(id, now) {
