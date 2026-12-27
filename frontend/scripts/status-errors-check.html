@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute status error recovery check</title>
+<!-- Run after npm run build. Serve frontend/ at localhost, open
+     /scripts/status-errors-check.html. No running HyRoute service. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="900" height="560"></iframe>
+<script type="module">
+  function fixture() {
+    const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1'], ['hyroute.page', 'logs']]);
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    const callbacks = new Map();
+    window.runtime = { EventsOn: (event, cb) => {
+      callbacks.set(event, cb);
+      return () => callbacks.delete(event);
+    }};
+    window.statusFailure = '';
+    window.statusState = 'disconnected';
+    window.pollStatus = () => callbacks.get('status')();
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async method => {
+        switch (method) {
+          case 'Status':
+            if (window.statusFailure) throw Error(window.statusFailure);
+            return { state: window.statusState, settingsRev: 1, tunnels: [], warnings: [] };
+          case 'Platform': return 'windows';
+          case 'StartupNotice': return '';
+          case 'Updates': return { core: { version: '1' }, coreUpdate: { version: '2' } };
+          case 'Profiles': case 'Logs': return [];
+          case 'Groups': return { groups: [] };
+          case 'InstallCore': throw Error('Install action failed');
+          default: throw Error('Unavailable in status fixture: ' + method);
+        }
+      },
+    }}};
+  }
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const failures = [];
+  const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+  const check = (condition, name) => { if (!condition) failures.push(name); };
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+      .replace('<head>', '<head><script>(' + fixture.toString() + ')()<\/script>');
+    await loaded;
+    await wait();
+    const win = frame.contentWindow;
+    const doc = frame.contentDocument;
+    const banners = () => Array.from(doc.querySelectorAll('.banners .note.error'));
+    const has = text => banners().some(el => el.textContent.includes(text));
+    const dismiss = text => banners().find(el => el.textContent.includes(text))?.querySelector('button')?.click();
+    const update = () => Array.from(doc.querySelectorAll('.banners button')).find(el => el.textContent.includes('Обновить'));
+    if (!update() || !win.pollStatus) throw Error('Fixture did not mount');
+    async function poll(error, state = 'disconnected') {
+      win.statusFailure = error;
+      win.statusState = state;
+      win.pollStatus();
+      await wait();
+    }
+    await poll('Temporary status failure');
+    check(has('Temporary status failure'), 'Status error shown');
+    await poll('', 'starting');
+    check(doc.querySelector('.side-status').textContent.includes('Подключение'), 'Successful poll updated state');
+    check(!has('Temporary status failure'), 'Successful poll clears stale status error');
+
+    update().click();
+    await wait();
+    check(has('Install action failed'), 'Explicit action error shown');
+    await poll('Second status failure');
+    check(has('Second status failure'), 'New status error shown');
+    check(has('Install action failed'), 'Background failure preserves explicit action error');
+    await poll('');
+    check(!has('Second status failure'), 'Recovery clears only status error');
+    check(has('Install action failed'), 'Recovery preserves explicit action error');
+    dismiss('Install action failed');
+    await wait();
+    check(!has('Install action failed'), 'Explicit error dismisses');
+    await poll('Dismissible status failure');
+    dismiss('Dismissible status failure');
+    await wait();
+    check(!has('Dismissible status failure'), 'Status error dismisses');
+    await poll('');
+    check(banners().length === 0, 'Clean recovery leaves no stale errors');
+    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: 11 status/action checks';
+    result.dataset.done = 'yes';
+  } catch (e) {
+    result.textContent = 'ERROR: ' + e;
+    result.dataset.done = 'yes';
+  }
+</script>
