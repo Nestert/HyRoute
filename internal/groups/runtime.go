@@ -170,10 +170,11 @@ type Runtime struct {
 	defs      atomic.Pointer[compiled]
 	udpHealth atomic.Uint64
 
-	mu    sync.Mutex
-	grp   map[string]*groupState
-	mem   map[string]*memberState
-	every time.Duration // probe interval (peer window)
+	mu       sync.Mutex
+	grp      map[string]*groupState
+	mem      map[string]*memberState
+	every    time.Duration // probe interval (peer window)
+	probeURL string        // effective target, never logged
 }
 
 // NewRuntime returns a runtime without groups.
@@ -229,15 +230,26 @@ func (r *Runtime) SetGroups(list []Group) {
 	r.mu.Unlock()
 }
 
-// SetInterval is the probe interval (how recent a peer's passed probe must
-// be for a member's failures to count, ProbePeerWindow × interval).
-func (r *Runtime) SetInterval(every time.Duration) {
-	if every <= 0 {
-		every = DefaultInterval
-	}
+// ConfigureProbe reports a change of target. Measurements at two different
+// URLs cannot establish which member is down or which is faster. Keep
+// connection history and dial penalties, even when the URL changes.
+func (r *Runtime) ConfigureProbe(p *Probe) bool {
+	url, every := p.Effective()
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.every = every
-	r.mu.Unlock()
+	if url == r.probeURL {
+		return false
+	}
+	r.probeURL = url
+	for _, st := range r.mem {
+		st.probeThrough = st.probeStarted
+		st.ewma, st.last, st.measured = 0, 0, false
+		st.probeAt, st.lastOK, st.failSince = time.Time{}, time.Time{}, time.Time{}
+		st.probeErr, st.probeFails, st.fails = "", 0, nil
+		st.probed, st.forceProbe = false, true
+	}
+	return true
 }
 
 // IsGroup reports a known group (after SetGroups).
@@ -848,9 +860,20 @@ func (r *Runtime) unhealthy(member, why string) {
 
 // BeginProbe returns a callback to report this check's result. It returns
 // false if a newer check has already completed, the member reconnected or
-// the session changed. A canceled check need not call it.
+// the session or target changed. A canceled check need not call it.
 func (r *Runtime) BeginProbe(member string) func(time.Duration, error) bool {
+	return r.BeginProbeFor(member, "")
+}
+
+// BeginProbeFor also rejects a stale target before dialing. A worker
+// can wait for a free slot or a temporary endpoint after taking its
+// snapshot of the settings. A nil callback means skip the request.
+func (r *Runtime) BeginProbeFor(member, url string) func(time.Duration, error) bool {
 	r.mu.Lock()
+	if url != "" && r.probeURL != "" && url != r.probeURL {
+		r.mu.Unlock()
+		return nil
+	}
 	st := r.stateFor(member)
 	st.probeStarted++
 	n := st.probeStarted
@@ -996,7 +1019,9 @@ func (r *Runtime) ResetSession() {
 func (r *Runtime) DueProbes(members []string, every time.Duration) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if every > 0 {
+	// A standalone Prober supplies the interval here. Do not let an
+	// older targets snapshot overwrite the controller's configuration.
+	if r.probeURL == "" && every > 0 {
 		r.every = every
 	}
 	now := r.now()

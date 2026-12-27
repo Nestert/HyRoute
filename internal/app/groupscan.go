@@ -187,7 +187,8 @@ func (c *Controller) scanRound(ctx context.Context) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.sess != sess {
+	currentURL, _ := c.groupsFile.Probe.Effective()
+	if c.sess != sess || currentURL != rawURL {
 		return
 	}
 	if c.scanned == nil {
@@ -243,7 +244,10 @@ func (c *Controller) scanOne(ctx context.Context, p hysteria.Profile, rawURL str
 	}
 	pctx, cancel := context.WithTimeout(ctx, groups.ProbeTimeout+time.Second)
 	defer cancel()
-	report := c.groupsRT.BeginProbe(p.ID)
+	report := c.groupsRT.BeginProbeFor(p.ID, rawURL)
+	if report == nil {
+		return false, false
+	}
 	rtt, err := groups.ProbeOnce(pctx, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 		cl := ep.SOCKS()
 		return cl.Connect(ctx, dst)
