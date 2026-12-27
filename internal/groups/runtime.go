@@ -132,6 +132,8 @@ type memberState struct {
 	ewma, last    time.Duration
 	measured      bool
 	probeAt       time.Time
+	probeStarted  uint64 // probes numbered in start order, even within one clock tick
+	probeThrough  uint64 // completed or invalidated by a connection or session change
 	probeErr      string
 	probeFails    int
 	failSince     time.Time   // first failed probe of the current run
@@ -743,11 +745,15 @@ func (r *Runtime) NoteState(member string, up bool) {
 	st := r.stateFor(member)
 	switch {
 	case up && st.upSince.IsZero():
+		st.probeThrough = st.probeStarted
 		st.upSince = r.now()
 		st.forceProbe = true
 		st.probeFails, st.failSince, st.fails = 0, time.Time{}, nil
 		st.streak, st.lastErrDst, st.trialAt, st.penaltyLogged = 0, "", time.Time{}, false
 	case !up:
+		if !st.upSince.IsZero() {
+			st.probeThrough = st.probeStarted
+		}
 		st.upSince, st.trialAt = time.Time{}, time.Time{}
 	}
 }
@@ -809,21 +815,46 @@ func (r *Runtime) unhealthy(member, why string) {
 	}
 }
 
-// NoteProbe records a probe result (never a cancelled one). It then
+// BeginProbe returns a callback to report this check's result. It returns
+// false if a newer check has already completed, the member reconnected or
+// the session changed. A canceled check need not call it.
+func (r *Runtime) BeginProbe(member string) func(time.Duration, error) bool {
+	r.mu.Lock()
+	st := r.stateFor(member)
+	st.probeStarted++
+	n := st.probeStarted
+	r.mu.Unlock()
+	return func(rtt time.Duration, err error) bool {
+		return r.noteProbe(member, n, rtt, err)
+	}
+}
+
+// NoteProbe records an immediate result. For a check that spans I/O,
+// call BeginProbe before dialing instead.
+func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
+	r.BeginProbe(member)(rtt, err)
+}
+
+// noteProbe records a probe result (never a cancelled one). It then
 // re-evaluates the current member of the failover and latency groups
 // holding member: it may only move the current member (logged), never
 // claims a trial or steps round-robin, and a member waiting for its trial
 // counts as penalised.
-func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
+func (r *Runtime) noteProbe(member string, n uint64, rtt time.Duration, err error) bool {
 	var sws []*SwitchEvent
 	var downs []string
 	r.mu.Lock()
+	st := r.stateFor(member)
+	if n <= st.probeThrough {
+		r.mu.Unlock()
+		return false
+	}
+	st.probeThrough = n
 	now := r.now()
 	was := map[string]bool{}
 	for id := range r.mem {
 		was[id] = r.serverHealthyLocked(id, now)
 	}
-	st := r.stateFor(member)
 	st.probeAt, st.probed, st.forceProbe = now, true, false
 	if err == nil {
 		if st.probeFails >= ProbeFailLimit {
@@ -858,9 +889,6 @@ func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
 			downs = append(downs, id)
 		}
 	}
-	if _, known := was[member]; !known && err != nil && !r.serverHealthyLocked(member, now) {
-		downs = append(downs, member)
-	}
 	c := r.defs.Load()
 	for _, gid := range c.byMember[member] {
 		g := c.groups[gid]
@@ -882,6 +910,7 @@ func (r *Runtime) NoteProbe(member string, rtt time.Duration, err error) {
 	for _, id := range downs {
 		r.unhealthy(id, "probe")
 	}
+	return true
 }
 
 func bounded(s string, n int) string {
@@ -916,6 +945,7 @@ func (r *Runtime) ResetSession() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, st := range r.mem {
+		st.probeThrough = st.probeStarted
 		st.upSince, st.recoveredAt, st.failSince, st.trialAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 		st.streak, st.probeFails, st.lastErrDst, st.probed, st.penaltyLogged = 0, 0, "", false, false
 		st.fails = nil
