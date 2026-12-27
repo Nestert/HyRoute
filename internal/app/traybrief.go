@@ -119,7 +119,6 @@ func (c *Controller) SetZapretEnabled(on bool) error {
 	}
 	c.zapretCfg = next
 	c.Log.Info("zapret: switched from the tray", "on", on)
-	c.zapretApplyLocked()
-	c.changed()
+	c.applySavedZapretLocked()
 	return nil
 }
