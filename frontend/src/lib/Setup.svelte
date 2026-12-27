@@ -665,6 +665,10 @@
     animation: fade 0.15s ease-out;
   }
   .top { display: flex; align-items: center; gap: 10px; padding: 14px 24px; font-size: 15px; min-height: 66px; }
+  @media (max-width: 520px) {
+    .top { flex-wrap: wrap; padding: 10px 12px; gap: 6px; }
+    .top .ghost { padding-inline: 6px; }
+  }
   .logo {
     width: 30px;
     height: 30px;

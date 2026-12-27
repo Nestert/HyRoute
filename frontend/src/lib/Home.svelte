@@ -439,7 +439,7 @@
 
       <section class="card">
         <h2>Основной сервер</h2>
-        <select class="main-select" value={main?.id ?? ''} onchange={(e) => settle(e, (el) => pickMain(el.value), () => mainTarget()?.id ?? '')}>
+        <select class="main-select" title={main?.name} value={main?.id ?? ''} onchange={(e) => settle(e, (el) => pickMain(el.value), () => mainTarget()?.id ?? '')}>
           {#if main?.unloaded}<option value={main.id} disabled>основная группа не загружена</option>{/if}
           <TargetOptions current={main?.unloaded ? '' : main?.id} />
         </select>
@@ -479,10 +479,11 @@
         {#snippet rows(list: TunnelStatus[])}
           <div class="tunnels">
           {#each list as t (t.id)}
+            {@const name = ui.profiles.some((p) => p.id === t.id) ? profileName(t.id) : hide(t.name)}
             <div class="tunnel">
               <span class="dot {tunnelTone(t)}"></span>
               <div class="grow">
-                <div class="ellipsis"><b>{ui.profiles.some((p) => p.id === t.id) ? profileName(t.id) : hide(t.name)}</b> <span class="muted small">{tunnelText[t.state] ?? t.state}</span></div>
+                <div class="row"><b class="ellipsis" title={name}>{name}</b> <span class="muted small">{tunnelText[t.state] ?? t.state}</span></div>
                 {#if t.message && t.state !== 'connected'}<div class="small bad-text">{hide(t.message)}</div>{/if}
               </div>
               {#if t.rejected}<span class="badge" title="Соединений отклонено, пока сервер был недоступен">отклонено {t.rejected}</span>{/if}
@@ -529,7 +530,7 @@
 {/if}
 
 <style>
-  .home { display: grid; gap: 16px; max-width: 980px; }
+  .home { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 16px; max-width: 980px; }
 
   .hero { display: flex; align-items: center; gap: 26px; padding: 26px 28px; }
   .hero h1 { margin-bottom: 4px; }
@@ -557,7 +558,7 @@
   :global(:root[data-accent='rainbow']) .tone-ok .power :global(svg) { animation: spin 6s linear infinite reverse; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .seg.wide { display: flex; }
   .seg.wide button { flex: 1; }
   .explain { margin: 10px 0 12px; min-height: 36px; }
@@ -580,13 +581,19 @@
   details[open] > summary { margin-bottom: 8px; }
   .pending { color: var(--warn); margin-bottom: 10px; }
   .pending .tunnels { color: var(--text); }
-  .tunnels { display: grid; gap: 4px; }
+  .tunnels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .tunnel { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--radius-sm); }
   .tunnel:hover { background: var(--surface-2); }
   .bad-text { color: var(--block); }
 
-  @media (max-width: 900px) {
-    .grid { grid-template-columns: 1fr; }
+  @media (max-width: 1020px) {
+    .grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 540px) {
+    .hero, .start.simple, .unsafe, .tunnel { flex-wrap: wrap; gap: 12px; }
+    .hero { padding: 18px; }
+    .hero .grow, .tunnel .grow { flex-basis: 160px; }
+    .seg.wide button { flex-basis: 140px; }
   }
   .unsafe { display: flex; gap: 14px; align-items: center; border-color: color-mix(in srgb, var(--warn) 50%, var(--border)); }
   .unsafe > :global(svg) { color: var(--warn); flex: none; }

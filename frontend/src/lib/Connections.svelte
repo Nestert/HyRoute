@@ -488,18 +488,19 @@
 
 <style>
   .wrap { display: flex; flex-direction: column; height: 100%; gap: 10px; }
-  .toolbar input { max-width: 420px; }
+  .toolbar input.grow { max-width: 420px; flex-basis: 190px; }
   .wrap.overview { width:100%; max-width:1220px; margin-inline:auto; gap:12px; }
   header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
   .overview header h1 { margin:0; font-size:clamp(24px, 2vw, 32px); letter-spacing:-.025em; }
   .toolbar { flex-wrap:wrap; }
   td small { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
   .details { max-height: 50%; overflow: auto; }
-  .table { flex: 1; min-height: 0; overflow: auto; padding: 0; border-radius: var(--radius); outline: none; }
+  .table { flex: 1; min-height: 140px; overflow: auto; padding: 0; border-radius: var(--radius); outline: none; }
   table { font-size: 12.5px; }
   th {
     position: sticky;
     top: 0;
+    z-index: 1;
     background: var(--panel-2);
     text-align: left;
     font-weight: 600;
@@ -528,7 +529,11 @@
   .why { font-weight: 600; flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
   .facts { display: grid; gap: 2px; color: var(--muted); margin-top: 4px; }
   .dbtns { display: flex; gap: 6px; align-items: center; margin: -6px -8px 0 auto; }
-  .act { width: 30px; padding: 0 4px; text-align: center; }
+  /* Reach the row menu without scrolling past the process and route. */
+  .act { position: sticky; right: 0; width: 30px; padding: 0 4px; text-align: center; box-shadow: -1px 0 var(--border); }
+  th.act { z-index: 2; }
+  td.act { background: var(--surface); }
+  tr.closed td.act { opacity: 1; }
   .more { width: 24px; height: 22px; padding: 0; opacity: 0.55; }
   tr:hover .more,
   tr.sel .more { opacity: 1; }

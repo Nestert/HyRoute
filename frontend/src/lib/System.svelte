@@ -517,7 +517,7 @@
 
     {#if ui.expert}
     <details class="card adv">
-      <summary><Icon name="settings" size={17} /> Система: драйвер, брандмауэр, файлы</summary>
+      <summary><Icon name="settings" size={17} /> {ui.mac ? 'Система и файлы' : 'Система: драйвер, брандмауэр, файлы'}</summary>
       {#if !ui.mac}
       <h3>Драйвер WinDivert</h3>
       <p>{info.driver}{status?.stats?.driverVersion ? ` · версия ${status.stats.driverVersion}` : ''}</p>
@@ -564,7 +564,7 @@
 </div>
 
 <style>
-  .layout { display: grid; gap: 16px; max-width: 900px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 900px; }
   h2 { display: flex; align-items: center; gap: 8px; }
   .swatch { width: 28px; height: 28px; border-radius: 50%; padding: 0; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border); }
   .swatch.on { box-shadow: 0 0 0 2px var(--text); }
@@ -578,4 +578,7 @@
   .err { color: var(--block); }
   .opts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; align-items: center; margin: 12px 0 8px; }
   .diag { width: 100%; margin-top: 10px; font-size: 12px; }
+  @media (max-width: 800px) {
+    .opts2, .kv, .opts { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  }
 </style>

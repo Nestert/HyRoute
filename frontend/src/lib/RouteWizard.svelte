@@ -5,7 +5,7 @@
   // steps only put it into rules in a working order.
   import { onMount } from 'svelte';
   import { api, errText, plural, cleanSettings, cleanFallback, cleanRule, type Action, type Rule, type Settings, type RunningApp } from '../api';
-  import { ui, hide, mainTarget, mainText, targetText } from '../state.svelte';
+  import { ui, hide, hideUserPath, mainTarget, mainText, targetText } from '../state.svelte';
   import { templates, ruleFromTemplate, tplHint, type Template } from './templates';
   import { itemLabel, isSpecial, isAddress, shortLabel, loadGeo } from '../geo.svelte';
   import { appLabel } from '../ruletitle';
@@ -450,7 +450,7 @@
           {#each apps as a, i (a.pattern)}
             <div class="item">
               <Icon name="app" size={16} />
-              <span class="grow ellipsis" title={a.pattern}><b>{a.label}</b> <span class="muted small">{appLabel(a.pattern)}</span></span>
+              <span class="grow ellipsis" title={hideUserPath(a.pattern)}><b>{a.label}</b> <span class="muted small">{appLabel(a.pattern)}</span></span>
               <div class="seg">
                 <button class:on={a.way === 'tunnel'} onclick={() => (apps[i].way = 'tunnel')}>Через VPN</button>
                 <button class:on={a.way === 'direct'} onclick={() => (apps[i].way = 'direct')}>Напрямую</button>
