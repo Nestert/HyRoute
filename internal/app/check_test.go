@@ -129,3 +129,18 @@ func TestDiagnosticsRedacts(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+// A session that stopped while CheckProfile was acquiring its endpoint
+// returns nil and a no-op release, just like the embedded NopSession.
+func TestCheckProfileDuringDisconnect(t *testing.T) {
+	c, _ := newCtl(t)
+	imported, err := c.ImportURIs(link)
+	if err != nil || len(imported.Added) != 1 {
+		t.Fatal("test profile missing")
+	}
+	c.sess = &fakeSession{}
+	out, err := c.CheckProfile(imported.Added[0].ID)
+	if err != nil || out.OK || len(out.Steps) != 2 || out.Steps[0].Detail == "" || !out.Steps[1].Skip {
+		t.Fatalf("want failed start and skipped TCP, got %+v, %v", out, err)
+	}
+}

@@ -206,6 +206,10 @@ func (m *Manager) Sync(want []hysteria.Profile) (kept []string) {
 func (m *Manager) start(key string, p hysteria.Profile, test bool) *Endpoint {
 	e := m.newEndpoint(key, p, test)
 	m.mu.Lock()
+	if m.closed { // StopAll ran while Sync stopped an old runner or made this one.
+		m.mu.Unlock()
+		return nil
+	}
 	if m.eps == nil {
 		m.eps = map[string]*Endpoint{}
 	}
@@ -316,10 +320,14 @@ func (m *Manager) setIPs(key string, ips []netip.Addr) error {
 // Acquire returns a running endpoint for p: the routing one when the
 // profile is in use, otherwise a temporary one (its server IPs are
 // excluded like any other). release stops a temporary endpoint when the
-// last user is done.
+// last user is done. A stopped manager returns nil with a no-op release.
 func (m *Manager) Acquire(p hysteria.Profile) (e *Endpoint, release func()) {
 	key := "test:" + p.ID
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, func() {}
+	}
 	e, release = m.reuse(key, p)
 	m.mu.Unlock()
 	if e != nil {
@@ -331,6 +339,10 @@ func (m *Manager) Acquire(p hysteria.Profile) (e *Endpoint, release func()) {
 	// never stopped).
 	e = m.newEndpoint(key, p, true)
 	m.mu.Lock()
+	if m.closed { // the factory ran unlocked
+		m.mu.Unlock()
+		return nil, func() {}
+	}
 	if cur, rel := m.reuse(key, p); cur != nil {
 		m.mu.Unlock()
 		return cur, rel
@@ -377,7 +389,7 @@ func (m *Manager) releaseTest(key string, e *Endpoint) {
 	}
 }
 
-// StopAll stops every endpoint; Sync is a no-op afterwards.
+// StopAll stops every endpoint and prevents Sync and Acquire from starting more.
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	m.closed = true
