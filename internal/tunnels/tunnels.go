@@ -157,7 +157,9 @@ func (m *Manager) Get(profile string) *Endpoint {
 
 // Sync makes the running set equal to want: missing profiles start,
 // unused ones stop, changed ones restart. Test endpoints are untouched.
-func (m *Manager) Sync(want []hysteria.Profile) {
+// It returns IDs whose existing routing endpoint stayed in place: a
+// replacement with the same profile ID must not inherit its DNS state.
+func (m *Manager) Sync(want []hysteria.Profile) (kept []string) {
 	wanted := map[string]hysteria.Profile{}
 	for _, p := range want {
 		wanted[p.ID] = p
@@ -167,7 +169,7 @@ func (m *Manager) Sync(want []hysteria.Profile) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return
+		return nil
 	}
 	if m.eps == nil {
 		m.eps = map[string]*Endpoint{}
@@ -182,6 +184,7 @@ func (m *Manager) Sync(want []hysteria.Profile) {
 			delete(m.eps, id)
 		} else {
 			e.Profile = p // new name or bookkeeping only
+			kept = append(kept, id)
 		}
 	}
 	for id, p := range wanted {
@@ -197,6 +200,7 @@ func (m *Manager) Sync(want []hysteria.Profile) {
 	for _, p := range start {
 		m.start(p.ID, p, false)
 	}
+	return kept
 }
 
 func (m *Manager) start(key string, p hysteria.Profile, test bool) *Endpoint {

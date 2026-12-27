@@ -249,9 +249,9 @@ func (s *Session) ResetServer(profile string) {
 // SetRules starts the profiles the new rules need, swaps the rule set (new
 // flows use it) and stops the profiles no longer used.
 func (s *Session) SetRules(set *rules.Set, profiles []hysteria.Profile) {
-	s.mgr.Sync(profiles)
+	kept := s.mgr.Sync(profiles)
+	s.res.Retain(kept)
 	s.eng.Rules.Swap(set)
-	s.retainDNS(profiles) // dns
 }
 
 func (s *Session) Flows() *flows.Registry { return s.eng.Flows }
