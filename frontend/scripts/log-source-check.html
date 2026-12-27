@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute log source error check</title>
+<!-- Build first; serve frontend/ on localhost. Only a mock Bridge is used. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="900" height="560"></iframe>
+<script type="module">
+  function fixture() {
+    const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1'], ['hyroute.page', 'logs']]);
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    window.runtime = { EventsOn: () => () => {} };
+    window.logRequests = [];
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, ...args) => {
+        switch (method) {
+          case 'Status': return { state: 'disconnected', settingsRev: 1, tunnels: [], warnings: [] };
+          case 'Platform': return 'windows';
+          case 'StartupNotice': return '';
+          case 'Updates': return {};
+          case 'Profiles': return [];
+          case 'Groups': return { groups: [] };
+          case 'Logs': return new Promise((resolve, reject) => window.logRequests.push({ args, resolve, reject }));
+          default: throw Error('Unavailable in fixture: ' + method);
+        }
+      },
+    }}};
+  }
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const failures = [];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const check = (ok, name) => { if (!ok) failures.push(name); };
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+      .replace('<head>', '<head><script>(' + fixture.toString() + ')()<\/script>');
+    await loaded;
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    async function until(fn) {
+      for (let i = 0; i < 100; i++) {
+        const value = fn();
+        if (value) return value;
+        await wait(25);
+      }
+      throw Error('Timed out waiting for log UI/request');
+    }
+    const select = await until(() => doc.querySelector('select[title="Чей журнал"]'));
+    const hasError = text => Array.from(doc.querySelectorAll('.wrap .note.error')).some(el => el.textContent.includes(text));
+    const request = () => until(() => win.logRequests.shift());
+    async function source(value) {
+      select.value = value;
+      select.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await wait(25);
+    }
+    const entry = msg => ({ seq: 1, level: 'info', time: '2026-01-01T00:00:00Z', msg });
+    const hasLine = msg => doc.querySelector('[role="log"]').textContent.includes(msg);
+    const first = await request();
+    check(first.args[0][0] === 'engine', 'Initial request is for engine');
+    await source('hysteria');
+    first.reject(Error('Old HyRoute log unavailable'));
+    await wait(40);
+    check(!hasError('Old HyRoute log unavailable'), 'Old source failure must not appear in server log');
+    const second = await request();
+    check(second.args[0][0] === 'hysteria' && second.args[0][1] === 0, 'Server request starts at zero');
+    second.reject(Error('Server log unavailable'));
+    await wait(40);
+    check(hasError('Server log unavailable'), 'Current source failure is shown');
+    await source('engine');
+    check(!hasError('Server log unavailable'), 'Changing source clears previous source error');
+    const third = await request();
+    check(third.args[0][0] === 'engine' && third.args[0][1] === 0, 'Engine request restarts at zero');
+    third.resolve([entry('engine recovery line')]);
+    await wait(40);
+    check(hasLine('engine recovery line'), 'Current source recovery loads lines');
+    check(!hasError('Server log unavailable'), 'Recovery leaves no stale error');
+    const fourth = await request();
+    await source('hysteria');
+    fourth.resolve([entry('obsolete engine line')]);
+    await wait(40);
+    check(!hasLine('obsolete engine line'), 'Old source success is still discarded');
+    const fifth = await request();
+    check(fifth.args[0][0] === 'hysteria' && fifth.args[0][1] === 0, 'Server request restarts at zero');
+    fifth.resolve([entry('server recovery line')]);
+    await wait(40);
+    check(hasLine('server recovery line'), 'Latest source loads after stale success');
+    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: 11 log-source checks';
+    result.dataset.done = 'yes';
+  } catch (e) {
+    result.textContent = 'ERROR: ' + e;
+    result.dataset.done = 'yes';
+  }
+</script>
