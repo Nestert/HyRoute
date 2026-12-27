@@ -194,8 +194,10 @@ func ShellExec(ctx context.Context, line string, stdin io.Reader, stdout, stderr
 	line = strings.TrimPrefix(line, "sudo -n -- ")
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", line)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	// A killed shell may leave its child holding the output pipes.
-	cmd.WaitDelay = 200 * time.Millisecond
+	// A killed shell may leave its child holding the output pipes. The
+	// same deadline applies after a normal exit: give the test channel
+	// time to drain stdout and stderr even on a loaded runner.
+	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
