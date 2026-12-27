@@ -317,7 +317,8 @@ async function send(to, word, all) {
     $('done-lost').replaceChildren(...res.lost.map((l) =>
       el('li', {}, `${l.pattern.replace(/^\./, '')}: всё ещё решает правило «${l.rule}» выше. Поднимите правила «Из браузера» в HyRoute.`)));
     $('done').hidden = false;
-    chrome.runtime.sendMessage({ type: 'clear-errors', tabId: state.tabId }).then((t) => { if (t) state.hosts = t.hosts; }).catch(() => {});
+    // Refresh only after the worker returns the cleared host snapshot.
+    await chrome.runtime.sendMessage({ type: 'clear-errors', tabId: state.tabId }).then((t) => { if (t) state.hosts = t.hosts; }).catch(() => {});
     state.touched = false;
     await refresh();
   } catch (e) {
