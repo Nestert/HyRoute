@@ -97,6 +97,17 @@
     const setup = frame.contentDocument.querySelector('.setup');
     if (setup.querySelector('textarea').clientHeight < 50) failures.push('Collapsed setup input');
     if (setup.querySelector('kbd').textContent !== '⌘') failures.push('Wrong paste shortcut');
+    for (const height of [560, 522]) {
+      frame.width = 900;
+      frame.height = height;
+      await wait();
+      const field = setup.querySelector('textarea');
+      const bodyBottom = setup.querySelector('.body').getBoundingClientRect().bottom;
+      const actions = field.nextElementSibling.querySelectorAll('button');
+      if (actions.length !== 2 || [...actions].some(el => el.getBoundingClientRect().bottom > bodyBottom + 1)) {
+        failures.push('Setup import actions clipped at 900×' + height);
+      }
+    }
     frame.width = 390;
     frame.height = 844;
     await wait();

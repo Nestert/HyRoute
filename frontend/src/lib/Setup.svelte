@@ -406,14 +406,14 @@
       {/if}
     {:else if step === 'server'}
       <h1>Добавьте ваш VPN-сервер</h1>
-      <p class="lead">Вам должны были дать ссылку или конфиг. Подходит любой из этих видов:</p>
+      <p class="lead">Скопируйте ссылку или конфиг целиком. Подойдёт один из трёх вариантов.</p>
       <ul class="kinds">
-        <li><b>ссылка на сервер</b> — начинается с <code>hysteria2://</code>, <code>hy2://</code> или <code>vless://</code>;</li>
-        <li><b>ключ или конфиг AmneziaWG</b> — ключ <code>vpn://</code> из приложения Amnezia или текст конфига, который начинается со строки <code>[Interface]</code> (WireGuard тоже подходит);</li>
-        <li><b>ссылка подписки</b> — начинается с <code>https://</code>. По ней HyRoute сам получит список серверов и будет его обновлять.</li>
+        <li><b>Ссылка на сервер</b> начинается с <code>hysteria2://</code>, <code>hy2://</code> или <code>vless://</code>.</li>
+        <li><b>Ключ Amnezia</b> начинается с <code>vpn://</code>, а <b>конфиг AmneziaWG или WireGuard</b> с <code>[Interface]</code>.</li>
+        <li><b>Ссылка на подписку</b> начинается с <code>https://</code>. HyRoute сам обновит список серверов.</li>
       </ul>
       <p>
-        Скопируйте ссылку целиком (обычно она длинная, это нормально) и нажмите «Вставить из буфера». Или щёлкните по полю и нажмите
+        Нажмите «Вставить из буфера» или выберите поле и нажмите
         <kbd>{ui.mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>V</kbd>.
       </p>
       <textarea
@@ -748,6 +748,12 @@
   .nav { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface); }
   .nav .big { padding: 10px 22px; font-size: 15px; font-weight: 600; }
 
+  @media (min-width: 721px) and (max-height: 620px) {
+    .top { min-height: 52px; padding-block: 8px; }
+    .progress { padding-block: 4px 10px; }
+    .body { gap: 8px; padding-block: 4px 12px; }
+    .nav { padding-block: 8px 10px; }
+  }
   @media (max-width: 720px) {
     .progress .lbl { display: none; }
     .progress li.now .lbl { display: inline; }
