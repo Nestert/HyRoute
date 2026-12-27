@@ -1,0 +1,122 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute list filter check</title>
+<!-- Build first; serve frontend/ on localhost. Only a mock Bridge is used. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="900" height="560"></iframe>
+<script type="module">
+  function fixture() {
+    const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1'], ['hyroute.page', 'lists']]);
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    window.runtime = { EventsOn: () => () => {} };
+    window.listRequests = [];
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, ...args) => {
+        switch (method) {
+          case 'Status': return { state: 'disconnected', settingsRev: 1, tunnels: [], warnings: [] };
+          case 'Platform': return 'windows';
+          case 'StartupNotice': return '';
+          case 'Updates': return {};
+          case 'Profiles': return [];
+          case 'Groups': return { groups: [] };
+          case 'GeoInfo': return { popular: [], sources: [], sourceName: 'fixture' };
+          case 'Inspect': return { query: args[0][0], list: {}, ips: [], site: [], ip: [], errors: [] };
+          case 'GeoList': return new Promise((resolve, reject) => window.listRequests.push({ args: args[0], resolve, reject }));
+          default: throw Error('Unavailable in fixture: ' + method);
+        }
+      },
+    }}};
+  }
+  const result = document.querySelector('#result'), frame = document.querySelector('iframe');
+  const failures = [];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let checks = 0;
+  const check = (ok, name) => { checks++; if (!ok) failures.push(name); };
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+      .replace('<head>', '<head><script>(' + fixture.toString() + ')()<\/script>');
+    await loaded;
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    async function until(fn) {
+      for (let i = 0; i < 120; i++) {
+        const value = fn();
+        if (value) return value;
+        await wait(25);
+      }
+      throw Error('Timed out waiting for list UI/request');
+    }
+    const search = await until(() => Array.from(doc.querySelectorAll('button')).find(b => b.textContent.trim() === 'geosite:openai'));
+    search.click();
+    const field = await until(() => doc.querySelector('.viewer input'));
+    const request = () => until(() => win.listRequests.shift());
+    const list = (prefix, start, count, matched) => ({
+      category: 'openai', kind: 'site', total: 1000, matched,
+      entries: Array.from({ length: count }, (_, i) => prefix + (start + i) + '.example'),
+    });
+    const more = () => doc.querySelector('.viewer .more');
+    const entries = () => Array.from(doc.querySelectorAll('.viewer .entries > div'), el => el.textContent);
+    const hasError = text => Array.from(doc.querySelectorAll('.viewer .note.error')).some(el => el.textContent.includes(text));
+    async function filter(value) {
+      field.value = value;
+      field.dispatchEvent(new win.Event('input', { bubbles: true }));
+      await wait(10);
+    }
+    const first = await request();
+    check(first.args[2] === '' && first.args[3] === 0, 'Initial page starts at zero');
+    first.resolve(list('old-', 0, 500, 1000));
+    await until(more);
+    check(entries().length === 500, 'Initial page displays 500 entries');
+    // A currently loading page belongs to the old filter.
+    more().click();
+    const oldPage = await request();
+    check(oldPage.args[3] === 500, 'Normal next page uses correct offset');
+    await filter('new');
+    check(!entries().some(e => e.startsWith('old-')), 'Changing filter immediately removes old entries');
+    check(!more() || more().disabled, 'Old pagination is unavailable during debounce');
+    oldPage.resolve(list('old-', 500, 500, 1000));
+    await wait(25);
+    check(!entries().some(e => e.startsWith('old-')), 'Late previous page cannot populate new filter');
+    const newPage = await request();
+    check(newPage.args[2] === 'new' && newPage.args[3] === 0, 'New filter starts at zero');
+    newPage.resolve(list('new-', 0, 500, 600));
+    await until(more);
+    check(entries().length === 500 && entries().every(e => e.startsWith('new-')), 'New filter shows only matching entries');
+    more().click();
+    const newMore = await request();
+    check(newMore.args[2] === 'new' && newMore.args[3] === 500, 'Filtered pagination uses matching offset');
+    newMore.resolve(list('new-', 500, 100, 600));
+    await until(() => entries().length === 600);
+    check(!more(), 'No more pages at end');
+    await filter('bad');
+    const bad = await request();
+    await filter('latest');
+    const latest = await request();
+    latest.resolve(list('latest-', 0, 2, 2));
+    await until(() => entries().length === 2);
+    bad.reject(Error('Obsolete list failure'));
+    await wait(25);
+    check(!hasError('Obsolete list failure'), 'Old filter error cannot overwrite current result');
+    check(entries().every(e => e.startsWith('latest-')), 'Latest result stays visible');
+    await filter('unavailable');
+    const unavailable = await request();
+    unavailable.reject(Error('Current list failure'));
+    await until(() => hasError('Current list failure'));
+    check(!entries().length, 'Current failure has no stale entries');
+    await filter('recovered');
+    check(!hasError('Current list failure'), 'Changing filter clears previous error');
+    const recovered = await request();
+    recovered.resolve(list('recovered-', 0, 1, 1));
+    await until(() => entries().length === 1);
+    check(entries()[0] === 'recovered-0.example' && !hasError('Current list failure'), 'Current filter recovers');
+    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: ' + checks + ' list filter checks';
+    result.dataset.done = 'yes';
+  } catch (e) {
+    result.textContent = 'ERROR: ' + e;
+    result.dataset.done = 'yes';
+  }
+</script>
