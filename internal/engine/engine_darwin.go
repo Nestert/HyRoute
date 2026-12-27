@@ -77,6 +77,7 @@ type Engine struct {
 	retryScope4, retryScope6 bool
 	dnsCapture               bool
 	dnsRoutes                []netip.Addr
+	dnsDeletePending         []netip.Addr // verify ownership before retrying a failed removal
 
 	bound4, bound6 atomic.Int32 // physical interface indexes for IP_BOUND_IF
 
@@ -179,7 +180,7 @@ func (e *Engine) Start() error {
 	if e.def4.Index == 0 && e.def6.Index == 0 {
 		e.log.Warn("no default route: direct connections fail until the network is up")
 	}
-	err := e.routeAllLocked()
+	err := e.routeAllLocked(run)
 	e.netMu.Unlock()
 	if err != nil {
 		e.Stop()
@@ -194,12 +195,9 @@ func (e *Engine) Start() error {
 
 // routeAllLocked adds the routes that send the internet into the device,
 // after the server routes (already known servers keep reaching Hysteria).
-func (e *Engine) routeAllLocked() error {
+func (e *Engine) routeAllLocked(run func(string, ...string) error) error {
 	e.syncScopedLocked(true, run)
 	e.syncHostRoutesLocked(true, run)
-	if e.dnsCapture {
-		e.syncDNSRoutesLocked()
-	}
 	name := e.dev.name
 	for _, n := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 		if err := run("/sbin/route", "-q", "-n", "add", "-inet", n, "-interface", name); err != nil {
@@ -207,6 +205,11 @@ func (e *Engine) routeAllLocked() error {
 		}
 	}
 	e.addRoutes6Locked(run)
+	// As on a network change, select local DNS host routes only once
+	// we know whether IPv6 is ready.
+	if e.dnsCapture {
+		e.syncDNSRoutesLocked(run)
+	}
 	return nil
 }
 
@@ -405,18 +408,30 @@ func (e *Engine) SetDNSCapture(on bool) error {
 	defer e.netMu.Unlock()
 	e.dnsCapture = on
 	if e.running.Load() && !e.failed.Load() {
-		e.syncDNSRoutesLocked()
+		e.syncDNSRoutesLocked(run)
 	}
 	return nil
 }
 
-func (e *Engine) syncDNSRoutesLocked() {
+func (e *Engine) syncDNSRoutesLocked(run func(string, ...string) error) {
 	e.reconcileDNSRoutesLocked(func(op string, a netip.Addr) error {
 		return run("/sbin/route", "-q", "-n", op, famFlag(a), "-host", a.String(), "-interface", e.dev.name)
-	})
+	}, e.dev.hostRoutes)
 }
 
-func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error) {
+func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error, read func() (map[netip.Addr]bool, error)) {
+	if len(e.dnsDeletePending) != 0 {
+		// A failed delete may mean the route is already gone. Only
+		// reconsider exact host routes still pointing to our own utun.
+		if hosts, err := read(); err == nil {
+			for _, a := range e.dnsDeletePending {
+				if hosts[a] {
+					e.dnsRoutes = append(e.dnsRoutes, a)
+				}
+			}
+			e.dnsDeletePending = nil
+		}
+	}
 	var want []netip.Addr
 	if e.dnsCapture {
 		if info := e.SysDNS.Get(); info != nil {
@@ -438,11 +453,17 @@ func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error)
 	// next tick without dropping capture of the other resolvers.
 	for _, a := range e.dnsRoutes {
 		if !slices.Contains(want, a) {
-			change("delete", a)
+			if err := change("delete", a); err != nil {
+				e.log.Debug("DNS server route not removed", "err", err)
+				e.dnsDeletePending = append(e.dnsDeletePending, a)
+			}
 		}
 	}
 	var installed []netip.Addr
 	for _, a := range want {
+		if slices.Contains(e.dnsDeletePending, a) {
+			continue // wait for a successful read before trying the address again
+		}
 		if !slices.Contains(e.dnsRoutes, a) {
 			if err := change("add", a); err != nil {
 				e.log.Warn("DNS server route not added", "err", err)
@@ -661,11 +682,11 @@ func (e *Engine) watchNetwork() {
 	e.syncScopedLocked(changed, run)
 	e.syncHostRoutesLocked(changed, run)
 	if changed {
-		e.SysDNS.Kick()
+		e.SysDNS.networkChanged()
 	}
 	e.addRoutes6Locked(run) // after the servers' routes, as at the start
-	if e.dnsCapture {
-		e.syncDNSRoutesLocked()
+	if e.dnsCapture || len(e.dnsDeletePending) != 0 {
+		e.syncDNSRoutesLocked(run)
 	}
 }
 
@@ -707,6 +728,7 @@ func (e *Engine) teardown() {
 		}
 	}
 	e.dnsRoutes = nil
+	e.dnsDeletePending = nil // remaining interface routes go away with the device
 	e.netMu.Unlock()
 	e.fwd.close()
 	e.icmp.close()
