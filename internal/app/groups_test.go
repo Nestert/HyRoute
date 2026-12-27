@@ -890,10 +890,19 @@ func TestProxyThroughGroup(t *testing.T) {
 // A local proxy's UDP association through a group goes through a member
 // whose UDP works; with none it answers reply 1 and counts the refusal.
 func TestProxyUDPThroughGroup(t *testing.T) {
+	t.Run("keep", func(t *testing.T) { testProxyUDPThroughGroup(t, false) })
+	t.Run("revert", func(t *testing.T) { testProxyUDPThroughGroup(t, true) })
+}
+
+func testProxyUDPThroughGroup(t *testing.T, revert bool) {
 	r := newLiveRig(t)
 	c := r.c
 	de1, de2, _ := servers(t, c)
-	g := saveGroup(t, c, "Авто", groups.Failover, de1, de2)
+	group, err := c.SaveGroup(groups.Group{Name: "Авто", Strategy: groups.Failover, Revert: revert, Members: []string{de1, de2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := group.ID
 	if err := c.Connect(); err != nil {
 		t.Fatal(err)
 	}
@@ -918,6 +927,9 @@ func TestProxyUDPThroughGroup(t *testing.T) {
 		t.Fatal("not through the first member")
 	}
 	r.runner(de1).set(false)
+	// A background probe can already have made de2 current. Complete one
+	// here so the flag below never depends on when the prober ran.
+	c.groupsRT.NoteProbe(de2, time.Millisecond, nil)
 	if ep := via(); ep != s.Endpoint(de2) {
 		t.Fatal("not through the second member")
 	}
@@ -929,9 +941,10 @@ func TestProxyUDPThroughGroup(t *testing.T) {
 		t.Fatalf("%+v", h)
 	}
 	// Statistics: each association under the member it went through, the
-	// refusal under the group.
+	// refusal under the group. With revert the preferred member is still
+	// de1. Otherwise the current de2 is now the preferred member.
 	recs := proxyUDPViews(c, "p1", true)
-	if len(recs) != 3 || recs[0].Profile != de1 || recs[1].Profile != de2 || recs[1].Failover != true {
+	if len(recs) != 3 || recs[0].Profile != de1 || recs[0].Failover || recs[1].Profile != de2 || recs[1].Failover != revert {
 		t.Fatalf("%+v", recs)
 	}
 	for _, v := range recs[:2] {
