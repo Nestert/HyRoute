@@ -17,6 +17,8 @@
   let open = $state<'' | 'server' | 'ruleset'>('');
   let busy = $state(false);
   let error = $state('');
+  let loadError = $state('');
+  let loadSeq = 0;
   let loaded = $state(false);
   let root = $state<HTMLElement | null>(null);
 
@@ -25,7 +27,7 @@
   // list opened, an error). The first call also shows the window.
   $effect(() => {
     const el = root;
-    if (!el || !(loaded || error)) return;
+    if (!el || !(loaded || error || loadError)) return;
     const fit = () => w.go?.main?.Bridge?.PanelFit?.(Math.ceil(el.getBoundingClientRect().height));
     fit();
     const ro = new ResizeObserver(fit);
@@ -71,16 +73,19 @@
   const manyRulesets = $derived((rulesets?.list.length ?? 0) > 1 && !!rulesets?.saved);
 
   async function load() {
+    const seq = ++loadSeq;
     try {
       const [status, profiles, groups, rs, z] = await Promise.all([api.Status(), api.Profiles(), api.Groups(), api.Rulesets(), api.ZapretBrief()]);
+      if (seq !== loadSeq) return;
       ui.status = status;
       ui.profiles = profiles ?? [];
       ui.groups = groups?.groups ?? [];
       rulesets = rs;
       bypass = z;
       loaded = true;
+      loadError = '';
     } catch (e) {
-      error = errText(e);
+      if (seq === loadSeq) loadError = errText(e);
     }
   }
 
@@ -124,6 +129,7 @@
     window.addEventListener('keydown', key);
     window.addEventListener('contextmenu', menu);
     return () => {
+      ++loadSeq;
       off();
       clearInterval(t);
       window.removeEventListener('keydown', key);
@@ -203,6 +209,7 @@
   </div>
 
   {#if error}<div class="note error small">{hide(error)}</div>{/if}
+  {#if loadError}<div class="note error small">{hide(loadError)}</div>{/if}
 
   <div class="foot">
     <button class="grow" onclick={() => api.PanelOpenWindow()}><Icon name="home" size={15} />Открыть HyRoute</button>
