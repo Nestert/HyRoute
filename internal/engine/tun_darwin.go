@@ -194,6 +194,42 @@ func parseRouteGet(out string, skip int) defaultRoute {
 
 const rtfIfScope = 0x1000000 // RTF_IFSCOPE
 
+// hostRoutes reads the routing table only after a DNS route removal
+// failed. A route on another interface must not be deleted on a retry.
+func (t *tunDevice) hostRoutes() (map[netip.Addr]bool, error) {
+	i, err := net.InterfaceByName(t.name)
+	if err != nil {
+		return nil, err
+	}
+	rib, err := route.FetchRIB(syscall.AF_UNSPEC, route.RIBTypeRoute, 0)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := route.ParseRIB(route.RIBTypeRoute, rib)
+	if err != nil {
+		return nil, err
+	}
+	return interfaceHosts(msgs, i.Index), nil
+}
+
+func interfaceHosts(msgs []route.Message, index int) map[netip.Addr]bool {
+	hosts := make(map[netip.Addr]bool)
+	for _, m := range msgs {
+		rm, ok := m.(*route.RouteMessage)
+		if !ok || rm.Index != index || rm.Flags&unix.RTF_HOST == 0 ||
+			rm.Flags&(rtfIfScope|unix.RTF_GATEWAY) != 0 || len(rm.Addrs) <= unix.RTAX_DST {
+			continue
+		}
+		switch dst := rm.Addrs[unix.RTAX_DST].(type) {
+		case *route.Inet4Addr:
+			hosts[netip.AddrFrom4(dst.IP)] = true
+		case *route.Inet6Addr:
+			hosts[netip.AddrFrom16(dst.IP)] = true
+		}
+	}
+	return hosts
+}
+
 func findDefault(af int, skip int) defaultRoute {
 	rib, err := route.FetchRIB(af, route.RIBTypeRoute, 0)
 	if err != nil {
