@@ -790,6 +790,16 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 		c.mu.Unlock()
 		return
 	}
+	// Another packet may have finished the same lookup since udpRoute
+	// saw no flow. Reuse its decision instead of replacing a live record.
+	if proto == packet.ProtoUDP {
+		if uf := c.udp[key]; uf != nil {
+			uf.last = time.Now()
+			c.mu.Unlock()
+			c.udpApply(uf, p, addr, key)
+			return
+		}
+	}
 	pid, ok := c.Conns.Lookup(attrib.Key5{Proto: proto, Local: key.Src, Remote: key.Dst})
 	if ok && proto == packet.ProtoUDP {
 		// DNS goroutines route datagrams too (udpRoute): one of the same
@@ -818,6 +828,13 @@ func (c *Core) newFlow(p *packet.Packet, addr *divert.Address, proto uint8, key 
 		}
 	}
 	if !parked {
+		if proto == packet.ProtoUDP {
+			// The synchronous owner lookup can take time too. Reserve
+			// only the key; later packets still obey both queue limits.
+			pf := &pendingFlow{}
+			c.pending[pk] = pf
+			defer c.unpark(pk, pf, 0)
+		}
 		c.mu.Unlock()
 		c.PendingFull.Add(1)
 		// No room to wait for the SOCKET event: ask the OS tables at once,
@@ -878,6 +895,11 @@ func (c *Core) dropParkedLocked(pk pendKey, pf *pendingFlow) {
 func (c *Core) unpark(pk pendKey, pf *pendingFlow, from int) {
 	c.mu.Lock()
 	rest := pf.pkts[from:]
+	if from == 0 && pk.proto == packet.ProtoUDP && c.udp[pk.key] == nil {
+		// A synchronous lookup panicked before publishing a decision.
+		// Drop its batch rather than re-entering that lookup on unwind.
+		rest = nil
+	}
 	c.dropParkedLocked(pk, pf)
 	c.mu.Unlock()
 	for i := range rest {
