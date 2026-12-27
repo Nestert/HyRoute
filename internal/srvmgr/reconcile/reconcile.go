@@ -91,10 +91,11 @@ type Reconciler struct {
 
 	mu    sync.Mutex
 	locks map[int64]*sync.Mutex
-	// ctx is Run's: the watches of revert jobs end with it, and Run
-	// waits for them.
-	ctx     context.Context
-	watches sync.WaitGroup
+	// A revert can arrive before the goroutine running Run starts.
+	// Those watches share a temporary context, canceled at shutdown.
+	ctx       context.Context
+	stopEarly context.CancelFunc
+	watches   sync.WaitGroup
 }
 
 var (
@@ -148,14 +149,27 @@ func (r *Reconciler) lock(serverID int64) func() {
 	return l.Unlock
 }
 
-// background is the context of watches: Run's, or none before Run.
-func (r *Reconciler) background() context.Context {
+// beginWatch registers the watch under the same lock used to drain it.
+// Once Run has stopped no new watch can race the final Wait.
+func (r *Reconciler) beginWatch() context.Context {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.ctx == nil {
-		return context.Background()
+		r.ctx, r.stopEarly = context.WithCancel(context.Background())
 	}
+	if r.ctx.Err() != nil {
+		return nil
+	}
+	r.watches.Add(1)
 	return r.ctx
+}
+
+func (r *Reconciler) drainWatches() {
+	// A beginWatch which saw a live ctx must complete Add before Wait.
+	// Do not hold mu while waiting: a watch may still be entering Check.
+	r.mu.Lock()
+	r.mu.Unlock()
+	r.watches.Wait()
 }
 
 // Run checks the servers each Interval until ctx ends (with Interval 0
@@ -165,8 +179,14 @@ func (r *Reconciler) Run(ctx context.Context) {
 	r.defaults()
 	r.mu.Lock()
 	r.ctx = ctx
+	if r.stopEarly != nil {
+		// A round may need the same server lock as an early check.
+		// Cancel the check with ctx, even before the round returns.
+		context.AfterFunc(ctx, r.stopEarly)
+		r.stopEarly = nil
+	}
 	r.mu.Unlock()
-	defer r.watches.Wait()
+	defer r.drainWatches()
 	if r.Interval <= 0 {
 		<-ctx.Done()
 		return
