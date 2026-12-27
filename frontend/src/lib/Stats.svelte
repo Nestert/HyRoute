@@ -153,6 +153,7 @@
   const refusedTitle =
     'Соединения, которые не открылись: сервер был недоступен или не ответил, сайт не принял соединение через сервер, не удалось подключиться напрямую или датаграммы UDP были больше, чем передаёт Hysteria. Их трафик не считается';
 
+  const incomplete = $derived(!!(report?.storeError || report?.modeUnread));
   const errorLines = $derived.by(() => {
     const e = report?.events ?? {};
     return [
@@ -371,13 +372,21 @@
         {#each errorLines as x}
           <span class="small hint" class:bad={!x.info} title={x.t}>{x.l}: {x.v}</span>
         {:else}
-          <span class="small muted">Ошибок не было</span>
+          <span class="small muted">{incomplete ? 'В доступных данных ошибок не найдено' : 'Ошибок не было'}</span>
         {/each}
       </section>
     </div>
 
     {#if empty}
-      <p class="muted empty">За этот период статистики нет. Она собирается, пока HyRoute подключён.</p>
+      <p class="muted empty">
+        {#if incomplete}
+          В доступных данных нет записей о соединениях и трафике. Полнота статистики не подтверждена.
+        {:else if errorLines.length}
+          За этот период нет записей о соединениях и трафике.
+        {:else}
+          За этот период статистики нет. Она собирается, пока HyRoute подключён.
+        {/if}
+      </p>
     {:else}
       {#if bars.length}
         <section class="card chart">
