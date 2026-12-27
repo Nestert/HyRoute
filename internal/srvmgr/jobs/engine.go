@@ -401,9 +401,15 @@ func (e *Engine) runJob(ctx context.Context, id int64) {
 	}
 	defer env.close()
 
+	// An in-flight lease write can outlive cancellation. Run's caller
+	// may close the store as soon as all the jobs have returned.
 	hbCtx, stopHB := context.WithCancel(ctx)
-	defer stopHB()
-	go e.heartbeat(hbCtx, j.ID)
+	var hb sync.WaitGroup
+	hb.Go(func() { e.heartbeat(hbCtx, id) })
+	defer func() {
+		stopHB()
+		hb.Wait()
+	}()
 
 	if j.StartedAt.IsZero() {
 		j.StartedAt = e.Now()
