@@ -8,15 +8,17 @@
 <script type="module">
   // Inject before the bundle runs. Use an in-memory store even when this
   // page shares an origin with a developer's regular browser preview.
-  function fixture() {
+  function fixture(step) {
     const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1']]);
+    if (step) store.set('hyroute.setup.step', step);
     Object.defineProperty(window, 'localStorage', {
       value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
     });
     const name = 'Gateway-' + 'x'.repeat(110);
     const server = 'a'.repeat(60) + '.' + 'b'.repeat(60) + '.example';
     const data = {
-      Platform: 'macos', StartupNotice: '', Updates: {},
+      Platform: 'macos', StartupNotice: '', Updates: {}, System: { protectedLocation: true },
+      CheckProfile: { ok: true, steps: [], latencyMs: 22 },
       Status: { state: 'disconnected', mainId: 's', main: name, tunnels: [], warnings: [] },
       Settings: { defaultAction: 'direct', rules: [{ name, enabled: true, domains: [server], action: 'tunnel', profile: 's' }] },
       RunningApps: [{ name: 'Terminal', path: '/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal', system: true, windowed: true, count: 1 }],
@@ -38,10 +40,14 @@
   const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   try {
     const html = await (await fetch('../dist/index.html')).text();
-    const loaded = new Promise(resolve => frame.onload = resolve);
-    frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
-      .replace('<head>', '<head><script>(' + fixture.toString() + ')()<\/script>');
-    await loaded;
+    async function load(step = '') {
+      const loaded = new Promise(resolve => frame.onload = resolve);
+      frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+        .replace('<head>', '<head><script>(' + fixture.toString() + ')(' + JSON.stringify(step) + ')<\/script>');
+      await loaded;
+      await wait();
+    }
+    await load();
     const doc = frame.contentDocument;
     const find = selector => doc.querySelector(selector);
     const sections = [['home', '.main-select'], ['rules', '.rule .body'], ['servers', '.srv'], ['proxies', '.proxy']];
@@ -87,6 +93,22 @@
       failures.push('Wrong parent folder in app picker');
     }
     if (!find('.picker .top')?.textContent.includes('macOS')) failures.push('Wrong platform in app picker');
+    await load('server');
+    const setup = frame.contentDocument.querySelector('.setup');
+    if (setup.querySelector('textarea').clientHeight < 50) failures.push('Collapsed setup input');
+    if (setup.querySelector('kbd').textContent !== '⌘') failures.push('Wrong paste shortcut');
+    frame.width = 390;
+    frame.height = 844;
+    await wait();
+    const panel = setup.querySelector('.body');
+    if (panel.scrollWidth > panel.clientWidth + 1) failures.push('Setup panel overflow');
+    panel.scrollTop = panel.scrollHeight;
+    setup.querySelector('.nav .big').click();
+    await wait();
+    if (panel.scrollTop) failures.push('Setup retained the previous scroll position');
+    await load('mode');
+    const nav = frame.contentDocument.querySelector('.wz .nav');
+    if (nav.scrollWidth > nav.clientWidth + 1) failures.push('Wizard footer overflow');
   } catch (error) {
     failures.push(error.message);
   }

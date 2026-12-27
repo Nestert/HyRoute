@@ -271,7 +271,10 @@
   let step = $state('intro');
   const at = $derived(Math.max(0, steps.findIndex((s) => s.id === step)));
 
+  let body = $state<HTMLDivElement>();
+
   function next() {
+    body?.scrollTo(0, 0);
     error = '';
     if (step === 'sites' && siteInput.trim()) addSites(siteInput);
     const n = steps[at + 1];
@@ -281,6 +284,7 @@
   function back() {
     error = '';
     if (at === 0) return onback();
+    body?.scrollTo(0, 0);
     step = steps[at - 1].id;
   }
 
@@ -349,7 +353,7 @@
 </script>
 
 <div class="wz">
-  <div class="body">
+  <div class="body" bind:this={body}>
     <div class="sub">
       <span>Шаг {at + 1} из {steps.length} · {steps[at].label}</span>
       <span class="bar"><span style="width: {((at + 1) / steps.length) * 100}%"></span></span>
@@ -620,7 +624,8 @@
 
 <style>
   .wz { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .body { flex: 1; overflow: auto; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 28px 20px; display: flex; flex-direction: column; gap: 12px; user-select: text; }
+  .body { flex: 1; overflow: auto; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 28px 20px; display: flex; flex-direction: column; gap: 12px; user-select: text; overflow-wrap: anywhere; }
+  .body > * { flex-shrink: 0; }
   .body h1 { font-size: 26px; margin-bottom: 2px; }
   .body p { margin: 0; }
   .lead { font-size: 15px; }
@@ -658,23 +663,36 @@
   .ttext { display: grid; gap: 2px; }
   .ttext span { color: var(--muted); font-size: 12.5px; }
 
-  .items { display: grid; gap: 6px; }
+  .items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .item { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
   .item > :global(svg) { color: var(--muted); flex: none; }
-  .item select { max-width: 280px; }
+  .item select { max-width: min(100%, 280px); }
 
   .opt { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); cursor: pointer; }
   .opt input { margin-top: 3px; flex: none; width: 17px; height: 17px; }
   .opt > span { display: grid; gap: 3px; }
   .opt > span > span { color: var(--muted); font-size: 13px; }
 
-  .rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .rules { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .rules .pill { max-width: min(48%, 300px); white-space: normal; border-radius: var(--radius-sm); }
   .rules li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border); }
   .rules li.rest { border-style: dashed; }
   .rules .grow { display: grid; gap: 2px; min-width: 0; }
   .rules .grow .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; font-weight: 700; background: var(--surface-2); color: var(--muted); flex: none; }
 
-  .nav { display: flex; align-items: center; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface); }
+  .nav { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface); }
   .nav .big { padding: 10px 22px; font-size: 15px; font-weight: 600; }
+  @media (max-width: 600px) {
+    .body { padding-inline: 16px; }
+    .body h1 { font-size: 22px; }
+    .item { flex-wrap: wrap; }
+    .item .grow { flex-basis: calc(100% - 36px); }
+    .item .seg { margin-right: auto; }
+    .rules li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px 12px; }
+    .rules .pill { grid-column: 2; justify-self: start; max-width: 100%; }
+    .nav { padding: 10px 14px; }
+    .nav .ghost { order: 1; width: 100%; }
+    .nav .big { padding: 9px 12px; }
+  }
 </style>
