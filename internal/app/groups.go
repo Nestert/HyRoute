@@ -57,8 +57,9 @@ type groupsState struct {
 
 // probeRun is one «Проверить» of a group; a second call waits for it.
 type probeRun struct {
-	done  chan struct{}
-	notes map[string]string // member -> «не проверен: …» / «нет результата за 60 с»
+	done   chan struct{}
+	cancel context.CancelFunc
+	notes  map[string]string // member -> «не проверен: …» / «нет результата за 60 с»
 }
 
 // Test hooks.
@@ -140,8 +141,13 @@ func (c *Controller) syncGroupsLocked() {
 		}
 	}
 	c.groupsRT.SetGroups(list)
-	_, every := c.groupsFile.Probe.Effective()
-	c.groupsRT.SetInterval(every)
+	if c.groupsRT.ConfigureProbe(c.groupsFile.Probe) {
+		clear(c.scanned)
+		for _, run := range c.probing {
+			run.cancel()
+		}
+		clear(c.probing)
+	}
 }
 
 // existingLocked keeps the IDs that are servers.
@@ -1139,7 +1145,9 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 		<-run.done
 		return c.groupView(id, run.notes)
 	}
-	run := &probeRun{done: make(chan struct{}), notes: map[string]string{}}
+	ctx, cancel := context.WithTimeout(context.Background(), probeGroupBudget)
+	defer cancel()
+	run := &probeRun{done: make(chan struct{}), cancel: cancel, notes: map[string]string{}}
 	c.probing[id] = run
 	sess := c.sess
 	var members []hysteria.Profile
@@ -1156,17 +1164,20 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		delete(c.probing, id)
+		if c.probing[id] == run {
+			delete(c.probing, id)
+		}
 		c.mu.Unlock()
 		close(run.done)
 	}()
 	rawURL, _ := probe.Effective()
-	ctx, cancel := context.WithTimeout(context.Background(), probeGroupBudget)
-	defer cancel()
 	var mu sync.Mutex
 	note := func(m, text string) { mu.Lock(); run.notes[m] = text; mu.Unlock() }
 	probeMember := func(member string, dial func(context.Context, socks5.Addr) (net.Conn, error)) {
-		report := c.groupsRT.BeginProbe(member)
+		report := c.groupsRT.BeginProbeFor(member, rawURL)
+		if report == nil {
+			return
+		}
 		rtt, err := groups.ProbeOnce(ctx, dial, rawURL, nil)
 		switch {
 		case ctx.Err() != nil || errors.Is(err, groups.ErrCanceled):
@@ -1236,6 +1247,9 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 		}()
 	}
 	wg.Wait()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		clear(run.notes) // target changed, no timeout to show on the new URL
+	}
 	c.Log.Info("server group checked", "group", name, "members", len(members))
 	c.changed()
 	return c.groupView(id, run.notes)

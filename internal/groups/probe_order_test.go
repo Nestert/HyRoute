@@ -94,3 +94,52 @@ func TestProbeFinishOrder(t *testing.T) {
 		t.Fatal("a canceled check suppressed a valid result or a result counted twice")
 	}
 }
+
+// One request is in flight and another is waiting for the only worker.
+// Neither should affect the new target. Actual dial errors still count.
+func TestProbeTargetWithQueuedWorker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newRig(t, Group{ID: gid, Name: "G", Strategy: Failover, Members: []string{"a", "b"}})
+		g.set(true, "a", "b")
+		g.ConfigureProbe(nil)
+		for _, dst := range []string{"one", "two", "three"} {
+			g.NoteDial("b", dst, errDial)
+		}
+		if g.ServerHealthy("b") {
+			t.Fatal("missing dial penalty")
+		}
+		release := make(chan struct{})
+		var calls []string
+		p := &Prober{RT: g.Runtime, Workers: 1,
+			Targets: func() ([]string, Probe) { return []string{"a", "b"}, Probe{} },
+			Dial: func(_ context.Context, member string, _ socks5.Addr) (net.Conn, error) {
+				calls = append(calls, member)
+				<-release
+				return nil, errDial
+			},
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go p.Run(ctx)
+		synctest.Wait()
+		g.ConfigureProbe(&Probe{URL: "http://next.example/check", IntervalSec: 90})
+		close(release)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if len(calls) != 1 || calls[0] != "a" {
+			t.Fatalf("requests at old URL: %v", calls)
+		}
+		if due := g.DueProbes([]string{"a", "b"}, time.Minute); len(due) != 2 || g.every != 90*time.Second {
+			t.Fatal("old schedule replaced new target settings")
+		}
+		if g.ServerHealthy("b") {
+			t.Fatal("real dial failures forgotten")
+		}
+		for _, m := range g.Snapshot(gid, g.usable).Members {
+			if m.ProbeError != "" || !m.ProbeAt.IsZero() {
+				t.Error("old target still measured")
+			}
+		}
+	})
+}
