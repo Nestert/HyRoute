@@ -271,17 +271,31 @@ func TestPreflightJob(t *testing.T) {
 	eng := jobs.New(db, keys, nil, fakeConnector{f}, nil)
 	eng.Poll = 10 * time.Millisecond
 	eng.Register(Kind())
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go eng.Run(ctx)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		eng.Run(ctx)
+	}()
+	stop := func() {
+		cancel()
+		<-done
+	}
+	defer stop() // before db.Close, also on a failed assertion
 	srv := model.Server{Name: "s", Host: "h.example", SSHPort: 22, SSHUser: "root", AuthType: model.AuthPassword, Role: model.RoleStandalone, State: model.StateNew}
-	db.CreateServer(ctx, &srv, nil)
+	if err := db.CreateServer(ctx, &srv, nil); err != nil {
+		t.Fatal(err)
+	}
 	j, err := eng.Submit(ctx, JobKind, srv.ID, Options{UDPPort: 443}, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 300; i++ {
-		if j, _ = db.JobByID(ctx, j.ID); j.State.Terminal() {
+		j, err = db.JobByID(ctx, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.State.Terminal() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -293,7 +307,10 @@ func TestPreflightJob(t *testing.T) {
 	if err := json.Unmarshal([]byte(j.Data["report"]), &r); err != nil || r.OSID != "debian" || r.GitHub {
 		t.Fatalf("report %q %v", j.Data["report"], err)
 	}
-	ls, _ := db.JobLogs(ctx, j.ID, 0, 0)
+	ls, err := db.JobLogs(ctx, j.ID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var all strings.Builder
 	for _, l := range ls {
 		all.WriteString(l.Message + "\n")
@@ -301,6 +318,8 @@ func TestPreflightJob(t *testing.T) {
 	if !strings.Contains(all.String(), "GitHub недоступен") || !strings.Contains(all.String(), "Препятствий для развёртывания нет") {
 		t.Fatalf("log:\n%s", all.String())
 	}
+	// A terminal job is visible before its executor has closed.
+	stop()
 	if !f.Closed() {
 		t.Fatal("connection left open")
 	}
