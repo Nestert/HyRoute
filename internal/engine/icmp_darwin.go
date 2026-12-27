@@ -17,8 +17,9 @@ import (
 type icmpForwarder struct {
 	e *Engine
 
-	mu    sync.Mutex
-	socks [2]*icmpSock // IPv4, IPv6
+	mu     sync.Mutex
+	closed bool
+	socks  [2]*icmpSock // IPv4, IPv6
 }
 
 type icmpSock struct {
@@ -71,7 +72,11 @@ func (f *icmpForwarder) handle(pkt []byte) bool {
 }
 
 func (f *icmpForwarder) send(v6 bool, dst netip.Addr, msg []byte) {
-	s := f.sock(v6)
+	// Keep the descriptor alive through the send: read can fail and
+	// release it while another goroutine is handling the next echo.
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sockLocked(v6)
 	if s == nil {
 		return
 	}
@@ -81,13 +86,16 @@ func (f *icmpForwarder) send(v6 bool, dst netip.Addr, msg []byte) {
 	} else {
 		sa = &unix.SockaddrInet4{Addr: dst.As4()}
 	}
-	if err := unix.Sendto(s.fd, msg, 0, sa); err != nil {
+	if err := unix.Sendto(s.fd, msg, unix.MSG_DONTWAIT, sa); err != nil {
 		f.e.log.Debug("ping not sent", "dst", dst, "err", err)
 	}
 }
 
-// sock is the socket for the family, on the current physical interface.
-func (f *icmpForwarder) sock(v6 bool) *icmpSock {
+// sockLocked returns the socket for the family on the physical interface.
+func (f *icmpForwarder) sockLocked(v6 bool) *icmpSock {
+	if f.closed {
+		return nil
+	}
 	idx := int(f.e.bound4.Load())
 	fam, proto, i := unix.AF_INET, protoICMP, 0
 	if v6 {
@@ -97,8 +105,6 @@ func (f *icmpForwarder) sock(v6 bool) *icmpSock {
 	if idx == 0 {
 		return nil
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if s := f.socks[i]; s != nil {
 		if s.idx == idx {
 			return s
@@ -134,7 +140,17 @@ func (f *icmpForwarder) sock(v6 bool) *icmpSock {
 func (s *icmpSock) close() { s.once.Do(func() { close(s.closed) }) }
 
 func (f *icmpForwarder) read(s *icmpSock) {
-	defer unix.Close(s.fd)
+	defer func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		// An interface change may already have replaced this socket.
+		for i, cur := range f.socks {
+			if cur == s {
+				f.socks[i] = nil
+			}
+		}
+		unix.Close(s.fd)
+	}()
 	buf := make([]byte, 65535)
 	for {
 		select {
@@ -173,6 +189,7 @@ func (f *icmpForwarder) read(s *icmpSock) {
 func (f *icmpForwarder) close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.closed = true
 	for i, s := range f.socks {
 		if s != nil {
 			s.close()
