@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute statistics completeness check</title>
+<!-- Build first; serve frontend/ on localhost. Only a mock Bridge is used. -->
+<pre id="result">Checking built UI…</pre>
+<iframe title="Test window" width="900" height="560"></iframe>
+<script type="module">
+  function fixture() {
+    const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1'], ['hyroute.page', 'stats']]);
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    window.runtime = { EventsOn: () => () => {} };
+    window.statsRequests = [];
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, args) => {
+        switch (method) {
+          case 'Status': return { state: 'disconnected', settingsRev: 1, tunnels: [], warnings: [] };
+          case 'Platform': return 'windows';
+          case 'StartupNotice': return '';
+          case 'Updates': return {};
+          case 'Profiles': return [];
+          case 'Groups': return { groups: [] };
+          case 'Stats': return new Promise((resolve, reject) => window.statsRequests.push({ period: args[0], resolve, reject }));
+          default: throw Error('Unavailable in fixture: ' + method);
+        }
+      },
+    }}};
+  }
+  const result = document.querySelector('#result'), frame = document.querySelector('iframe');
+  const failures = [];
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const check = (ok, name) => { if (!ok) failures.push(name); };
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+      .replace('<head>', '<head><script>(' + fixture.toString() + ')()<\/script>');
+    await loaded;
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    async function until(fn) {
+      for (let i = 0; i < 100; i++) {
+        const value = fn();
+        if (value) return value;
+        await wait(25);
+      }
+      throw Error('Timed out waiting for stats UI/request');
+    }
+    const group = await until(() => doc.querySelector('[aria-label="Период"]'));
+    const page = group.closest('.page-wrap');
+    const request = () => until(() => win.statsRequests.shift());
+    async function choose(label) {
+      Array.from(group.querySelectorAll('button')).find(b => b.textContent.trim() === label).click();
+      await wait(30);
+    }
+    async function show(period, label, data) {
+      if (label) await choose(label);
+      const req = await request();
+      check(req.period === period, 'Requested ' + period);
+      req.resolve({period, from: '2025-11-01', to: '2025-11-01',
+        total: {}, events: {}, days: [], apps: [], servers: [], groups: [],
+        months: [], mode: 'no-sites', ...data});
+      await wait(50);
+    }
+    const noData = () => page.textContent.includes('За этот период статистики нет');
+    const noErrors = () => page.textContent.includes('Ошибок не было');
+    await show('today', null, {events: {engineFails: 2}});
+    check(page.textContent.includes('Сбои перехвата: 2'), 'Event-only report shows actual failures');
+    check(!noData(), 'Event-only report must not claim that statistics are absent');
+    await show('yesterday', 'Вчера', {});
+    check(noData(), 'Complete genuinely empty report still says no data');
+    check(noErrors(), 'Complete empty report still says no errors');
+    await show('7d', '7 дней', {storeError: 'report file unavailable'});
+    check(page.textContent.includes('report file unavailable'), 'Incomplete report shows storage warning');
+    check(!noData(), 'Incomplete empty report must not claim absence of statistics');
+    check(!noErrors(), 'Incomplete report must not claim absence of errors');
+    await show('30d', '30 дней', {events: {engineFails: 1}, storeError: 'partial report'});
+    check(page.textContent.includes('Сбои перехвата: 1'), 'Incomplete report retains known failures');
+    check(!noData(), 'Incomplete event-only report must not claim absence');
+    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: 13 statistics completeness checks';
+    result.dataset.done = 'yes';
+  } catch (e) {
+    result.textContent = 'ERROR: ' + e;
+    result.dataset.done = 'yes';
+  }
+</script>
