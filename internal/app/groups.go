@@ -1165,6 +1165,18 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 	defer cancel()
 	var mu sync.Mutex
 	note := func(m, text string) { mu.Lock(); run.notes[m] = text; mu.Unlock() }
+	probeMember := func(member string, dial func(context.Context, socks5.Addr) (net.Conn, error)) {
+		report := c.groupsRT.BeginProbe(member)
+		rtt, err := groups.ProbeOnce(ctx, dial, rawURL, nil)
+		switch {
+		case ctx.Err() != nil || errors.Is(err, groups.ErrCanceled):
+			note(member, "нет результата за 60 с")
+		case errors.Is(err, groups.ErrNotRunning):
+			note(member, "не проверен: сервер не подключён")
+		default:
+			report(rtt, err)
+		}
+	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, groups.ProbeGroupWorkers)
 	var roomMu sync.Mutex
@@ -1175,10 +1187,9 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				rtt, err := groups.ProbeOnce(ctx, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
+				probeMember(p.ID, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 					return c.probeDial(ctx, p.ID, dst)
-				}, rawURL, nil)
-				c.noteGroupProbe(ctx, p.ID, rtt, err, note)
+				})
 			}()
 			continue
 		}
@@ -1218,33 +1229,16 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 				}
 				return
 			}
-			rtt, err := groups.ProbeOnce(ctx, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
+			probeMember(p.ID, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {
 				cl := ep.SOCKS()
 				return cl.Connect(ctx, dst)
-			}, rawURL, nil)
-			// The same server and egress: the result counts; a temporary
-			// endpoint never reports health or dials.
-			c.noteGroupProbe(ctx, p.ID, rtt, err, note)
+			})
 		}()
 	}
 	wg.Wait()
 	c.Log.Info("server group checked", "group", name, "members", len(members))
 	c.changed()
 	return c.groupView(id, run.notes)
-}
-
-// noteGroupProbe records a check's probe; one cut by the budget, or not
-// sent because the member is not connected, is not.
-func (c *Controller) noteGroupProbe(ctx context.Context, member string, rtt time.Duration, err error, note func(m, text string)) {
-	if ctx.Err() != nil || errors.Is(err, groups.ErrCanceled) {
-		note(member, "нет результата за 60 с")
-		return
-	}
-	if errors.Is(err, groups.ErrNotRunning) {
-		note(member, "не проверен: сервер не подключён")
-		return
-	}
-	c.groupsRT.NoteProbe(member, rtt, err)
 }
 
 // waitConnectedCtx is waitConnected that also ends with ctx.
