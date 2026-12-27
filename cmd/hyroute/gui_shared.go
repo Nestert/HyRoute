@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -41,8 +42,8 @@ func routingOn(st app.Status) bool {
 
 // StartupNotice is a one-time message (update result).
 func (g *GUI) StartupNotice() string {
-	n := g.notice
-	g.notice = ""
+	var n string
+	g.noticeOnce.Do(func() { n = g.notice })
 	return n
 }
 
@@ -376,7 +377,24 @@ func (g *GUI) InstallXray() error { return g.ctl.InstallXray() }
 
 func (g *GUI) RollbackXray() error { return g.ctl.RollbackXray() }
 
-func (g *GUI) DownloadAppUpdate() error { return g.ctl.DownloadAppUpdate() }
+var errUpdateBusy = errors.New("обновление уже загружается или устанавливается")
+
+// A new download clears the staging directory. Protect it from other
+// windows until the installer has finished using it and HyRoute exits.
+func (g *GUI) runAppUpdate(install bool, run func() error) error {
+	if !g.updating.CompareAndSwap(false, true) {
+		return errUpdateBusy
+	}
+	err := run()
+	if err != nil || !install {
+		g.updating.Store(false)
+	}
+	return err
+}
+
+func (g *GUI) DownloadAppUpdate() error {
+	return g.runAppUpdate(false, g.ctl.DownloadAppUpdate)
+}
 
 func (g *GUI) SkipAppVersion(v string) error { return g.ctl.SkipAppVersion(v) }
 

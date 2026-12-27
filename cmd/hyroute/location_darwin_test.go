@@ -94,21 +94,37 @@ func TestUpdateTargetBeforeServiceInstall(t *testing.T) {
 	}
 	p := &uirpc.Peer{}
 	h := &winHost{peers: []*uirpc.Peer{p}, apps: map[*uirpc.Peer]string{}, users: map[*uirpc.Peer]fileUser{p: {ok: true, uid: uint32(os.Getuid())}}}
-	if _, err := h.updateTarget(); err == nil {
+	if _, err := h.updateTarget(p); err == nil {
 		t.Fatal("accepted missing destination")
 	}
 	h.apps[p] = filepath.Join(root, "AppTranslocation", "uuid", "d", update.AppBundle)
 	mockMacApp(t, h.apps[p], "1.3.48")
-	if _, err := h.updateTarget(); !errors.Is(err, errTemporaryApp) {
+	if _, err := h.updateTarget(p); !errors.Is(err, errTemporaryApp) {
 		t.Fatalf("temporary destination: %v", err)
 	}
 	h.apps[p] = filepath.Join(root, "Applications", update.AppBundle)
 	mockMacApp(t, h.apps[p], "1.3.50")
-	if path, err := h.updateTarget(); path != h.apps[p] || err != nil {
+	if path, err := h.updateTarget(p); path != h.apps[p] || err != nil {
 		t.Fatalf("installed destination: %q %v", path, err)
 	}
+	other := &uirpc.Peer{}
+	h.peers = append(h.peers, other)
+	h.apps[other] = filepath.Join(root, "Other", update.AppBundle)
+	h.users[other] = h.users[p]
+	mockMacApp(t, h.apps[other], "1.3.50")
+	if path, err := h.updateTarget(p); err != nil || path != h.apps[p] {
+		t.Fatalf("newest window stole the update: %q %v", path, err)
+	}
+	h.menubar = map[*uirpc.Peer]bool{other: true}
+	if _, err := h.updateTarget(other); err == nil {
+		t.Fatal("menu bar selected a destination")
+	}
+	delete(h.users, p)
+	if _, err := h.updateTarget(p); err == nil {
+		t.Fatal("used a closed requester's path")
+	}
 	h.peers = nil
-	if _, err := h.updateTarget(); err == nil {
+	if _, err := h.updateTarget(h.current()); err == nil {
 		t.Fatal("accepted a closed window's path")
 	}
 }

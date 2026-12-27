@@ -48,13 +48,14 @@ type GUI struct {
 	core        *core.Manager
 	updateEvent string // signal when up (after an update)
 	notice      string // shown once at startup
+	noticeOnce  sync.Once
 	// After an update the new version is "healthy" when the window is up
 	// (window.ready) and, with --reconnect, the filters are in place again.
 	uiUp, connUp atomic.Bool
 
 	tray     trayState
 	quitting atomic.Bool // a real exit: the close button no longer hides
-	updating atomic.Bool // ApplyAppUpdate started the updater: HyRoute is exiting
+	updating atomic.Bool // Download or install in progress. ApplyAppUpdate started the updater: HyRoute is exiting
 	quitOnce sync.Once
 	quitCh   chan struct{} // closed by quit: main ends HyRoute
 
@@ -233,9 +234,10 @@ func updaterRunning() bool { return update.UpdaterRunning() }
 // for this process to end, swaps the files, starts the new version and
 // rolls back if it does not come up.
 func (g *GUI) ApplyAppUpdate() error {
-	if g.updating.Load() {
-		return errors.New("обновление уже устанавливается: HyRoute сейчас закроется")
-	}
+	return g.runAppUpdate(true, g.applyAppUpdate)
+}
+
+func (g *GUI) applyAppUpdate() error {
 	if updaterRunning() {
 		return errUpdaterWaits
 	}
@@ -293,7 +295,6 @@ func (g *GUI) ApplyAppUpdate() error {
 		g.ctl.ResumeNetModes()
 		return fmt.Errorf("программа обновления не запустилась: %w", err)
 	}
-	g.updating.Store(true)
 	g.ctl.Log.Info("installing update: HyRoute exits, hyroute-updater replaces the files", "to", ver)
 	// The kill switch keeps the internet closed until the new version
 	// reconnects (or the user unblocks it there).

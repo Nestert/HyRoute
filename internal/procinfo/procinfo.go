@@ -125,7 +125,7 @@ func (c *Cache) Get(pid uint32) *Info {
 		n = c.currentLocked(pid)
 	}
 	if n != nil && n.created == created {
-		if c.sys.ExecPath != nil {
+		if c.sys.ExecPath != nil || n.path == "" {
 			n.path = path
 		}
 		in.Parent = c.parentLocked(n, 1)
@@ -168,12 +168,12 @@ func (c *Cache) parentLocked(child *node, depth int) *Info {
 // changed programs without opening any connections of its own.
 func (c *Cache) currentLocked(pid uint32) *node {
 	n := c.tree[pid]
-	if n == nil || !n.alive || n.timed && c.sys.ExecPath == nil {
+	if n == nil || !n.alive || n.timed && c.sys.ExecPath == nil && n.path != "" {
 		return n
 	}
 	path, created, ok := c.sys.Query(pid)
 	if !ok || created == n.created {
-		if ok && c.sys.ExecPath != nil {
+		if ok && (c.sys.ExecPath != nil || n.path == "") {
 			n.path = path
 		}
 		return n
@@ -230,8 +230,36 @@ func (c *Cache) refreshLocked() {
 	}
 }
 
+// betterChainLocked reports whether tracking has filled a gap in a cached
+// chain. Keep known parents even after they exit. Never attach a reused PID
+// to an older child or change an Info already handed to a flow.
+func (c *Cache) betterChainLocked(in *Info) bool {
+	for depth := 0; depth < MaxDepth; depth++ {
+		n := c.tree[in.PID]
+		if n == nil || n.created != in.Created || n.ppid == 0 {
+			return false
+		}
+		if in.Parent == nil {
+			p := c.tree[n.ppid]
+			return p != nil && p.created != 0 && p.created <= n.created
+		}
+		in = in.Parent
+		if in.PID != n.ppid {
+			return false
+		}
+		if in.Path == "" {
+			p := c.currentLocked(in.PID)
+			if p != nil && p.created == in.Created && p.path != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Revalidate drops cached entries whose process exited or whose PID now
 // belongs to a different process or runs a different executable.
+// Retry incomplete identities too: a first lookup can race process startup.
 func (c *Cache) Revalidate() {
 	c.mu.Lock()
 	snapshot := make(map[uint32]*Info, len(c.m))
@@ -241,13 +269,12 @@ func (c *Cache) Revalidate() {
 	c.mu.Unlock()
 	for pid, in := range snapshot {
 		path, created, ok := c.sys.Query(pid)
-		if !ok || created != in.Created || c.sys.ExecPath != nil && path != in.Path {
-			c.mu.Lock()
-			if c.m[pid] == in {
-				delete(c.m, pid)
-			}
-			c.mu.Unlock()
+		stale := !ok || created != in.Created || path != in.Path && (c.sys.ExecPath != nil || in.Path == "")
+		c.mu.Lock()
+		if c.m[pid] == in && (stale || c.betterChainLocked(in)) {
+			delete(c.m, pid)
 		}
+		c.mu.Unlock()
 	}
 }
 

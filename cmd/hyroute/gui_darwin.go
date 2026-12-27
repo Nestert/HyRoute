@@ -40,10 +40,11 @@ type GUI struct {
 	dispatchOnce sync.Once
 	dispatchFn   uirpc.Handler
 
-	notice   string
-	quitOnce sync.Once
-	quitCh   chan struct{}
-	updating atomic.Bool
+	notice     string
+	noticeOnce sync.Once
+	quitOnce   sync.Once
+	quitCh     chan struct{}
+	updating   atomic.Bool
 
 	cli cliState // hyroutectl's socket (cli_darwin.go)
 }
@@ -155,23 +156,25 @@ const reconnectMarker = "reconnect-after-update"
 // then the service exits and launchd starts the new one. The windows and
 // the menu bar icon start their new versions.
 func (g *GUI) ApplyAppUpdate() error {
-	if !g.updating.CompareAndSwap(false, true) {
-		return errors.New("обновление уже устанавливается")
-	}
-	if err := g.applyAppUpdate(); err != nil {
-		g.updating.Store(false)
-		return err
-	}
-	// Keep the guard until launchd restarts us, including the exit delay.
-	return nil
+	return g.installFromWindow(nil)
 }
 
-func (g *GUI) applyAppUpdate() error {
+func (g *GUI) installFromWindow(p *uirpc.Peer) error {
+	// Keep the guard until launchd restarts us, including the exit delay.
+	return g.runAppUpdate(true, func() error {
+		return g.applyAppUpdate(p)
+	})
+}
+
+func (g *GUI) applyAppUpdate(p *uirpc.Peer) error {
 	dir, ver, err := g.ctl.ReadyUpdate()
 	if err != nil {
 		return err
 	}
-	target, err := g.win.updateTarget()
+	if p == nil {
+		p = g.win.current()
+	}
+	target, err := g.win.updateTarget(p)
 	if err != nil {
 		return err
 	}
@@ -193,7 +196,7 @@ func (g *GUI) applyAppUpdate() error {
 		// From macOS 13 only the app itself may change its bundle
 		// («Управление приложениями»), not the service, root as it is.
 		g.ctl.Log.Info("requesting HyRoute.app replacement by the window", "err", err)
-		if _, err := g.win.call("app.replace", target, ver); err != nil {
+		if _, err := callWindow(p, "app.replace", target, ver); err != nil {
 			return fmt.Errorf("не удалось заменить HyRoute.app. Служба не изменена: %w", err)
 		}
 	}

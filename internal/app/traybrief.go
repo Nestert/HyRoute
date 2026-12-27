@@ -77,6 +77,9 @@ func (c *Controller) ZapretBrief() ZapretBrief {
 		if c.zapretBriefWait.CompareAndSwap(false, true) {
 			go func() {
 				c.zapretMu.Lock()
+				// A second apply may take the lock before the tray reads
+				// again. Publish the completed change before notifying it.
+				c.refreshZapretBriefLocked()
 				c.zapretBriefWait.Store(false)
 				c.zapretMu.Unlock()
 				c.changed()
@@ -88,6 +91,10 @@ func (c *Controller) ZapretBrief() ZapretBrief {
 		return ZapretBrief{}
 	}
 	defer c.zapretMu.Unlock()
+	return c.refreshZapretBriefLocked()
+}
+
+func (c *Controller) refreshZapretBriefLocked() ZapretBrief {
 	b := ZapretBrief{Enabled: c.zapretCfg.Enabled}
 	for _, t := range zapret.Targets {
 		for _, have := range c.zapretCfg.Targets {

@@ -19,6 +19,41 @@ type connGeo struct{}
 
 type unknownCat struct{}
 
+func TestChromeRuleAfterParentRecovery(t *testing.T) {
+	visible := false
+	sys := procinfo.System{
+		Query: func(pid uint32) (string, int64, bool) {
+			if pid == 10 {
+				return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", 1, visible
+			}
+			return "/Helpers/Google Chrome Helper (Aperitif)", 2, true
+		},
+		Snapshot: func() []procinfo.ProcEntry {
+			return []procinfo.ProcEntry{{PID: 10, Created: 1}, {PID: 20, PPID: 10, Created: 2}}
+		},
+	}
+	sys.ExecPath = func(pid uint32) string { path, _, _ := sys.Query(pid); return path }
+	cache := procinfo.NewCacheWith(sys)
+	c := Config{Rules: []Rule{{Apps: []AppMatch{{Pattern: "Google Chrome", InheritChildren: true}}, Action: Direct}}}
+	winner := func() int {
+		i, _ := Winner(c, Flow{Proc: cache.Get(20), Proto: 6, Dst: netip.MustParseAddrPort("192.0.2.1:443"), Name: "example.com"})
+		return i
+	}
+	if winner() != -1 {
+		t.Fatal("matched an unknown parent")
+	}
+	visible = true
+	cache.Track()
+	cache.Revalidate()
+	if winner() != 0 {
+		t.Fatal("Chrome rule missed the next connection from the same helper")
+	}
+	c.Rules[0].Apps[0].InheritChildren = false
+	if winner() != -1 {
+		t.Fatal("child matched with inheritance off")
+	}
+}
+
 func (unknownCat) Error() string { return "категории нет в базе" }
 
 func (connGeo) Site(n string) (DomainMatcher, error) {
