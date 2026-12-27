@@ -65,10 +65,11 @@ type Engine struct {
 	def6  defaultRoute
 	// hostRoutes are the server routes in place, by address, with the
 	// gateway they go through.
-	hostRoutes   map[netip.Addr]defaultRoute
-	pendingHosts map[netip.Addr]defaultRoute // failed adds, retried even on a steady network
-	serverIPs    []netip.Addr
-	routes6      bool
+	hostRoutes         map[netip.Addr]defaultRoute
+	pendingHosts       map[netip.Addr]defaultRoute // failed adds, retried even on a steady network
+	pendingHostDeletes map[netip.Addr]defaultRoute // verify the old route before retrying a delete
+	serverIPs          []netip.Addr
+	routes6            bool
 	// A partial pair stays in place until the missing half succeeds.
 	pending6 []string
 	// scoped4 and scoped6 are the scoped default routes HyRoute added on
@@ -319,11 +320,28 @@ func (e *Engine) SetServerIPs(ips []netip.Addr) error {
 }
 
 func (e *Engine) syncHostRoutesLocked(changed bool, run func(string, ...string) error) {
-	if !changed && len(e.pendingHosts) == 0 {
+	e.reconcileHostRoutesLocked(changed, e.serverIPs, run, readServerRoutes)
+}
+
+func (e *Engine) reconcileHostRoutesLocked(changed bool, ips []netip.Addr, run func(string, ...string) error, read func() (map[netip.Addr]defaultRoute, error)) {
+	if !changed && len(e.pendingHosts) == 0 && len(e.pendingHostDeletes) == 0 {
 		return
 	}
+	// A failed delete can also mean the route is already gone. Only
+	// reclaim an exact match, then compare it with today's server list.
+	checked := e.pendingHostDeletes
+	if len(checked) != 0 {
+		if have, err := read(); err == nil {
+			for ip, via := range checked {
+				if have[ip] == via {
+					e.hostRoutes[ip] = via
+				}
+			}
+			e.pendingHostDeletes = nil
+		}
+	}
 	want := map[netip.Addr]bool{}
-	for _, ip := range e.serverIPs {
+	for _, ip := range ips {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
 			continue // the local network has its own route
 		}
@@ -354,7 +372,7 @@ func (e *Engine) syncHostRoutesLocked(changed bool, run func(string, ...string) 
 		// Clean up a stale route from a crash only on the first attempt.
 		// A route added by somebody else in the meantime is not ours.
 		retry := e.pendingHosts[ip] == d
-		if !retry {
+		if !retry && checked[ip].Index == 0 && e.pendingHostDeletes[ip].Index == 0 {
 			run("/sbin/route", hostRouteArgs("delete", ip, d)...)
 		}
 		if err := run("/sbin/route", hostRouteArgs("add", ip, d)...); err != nil {
@@ -369,6 +387,9 @@ func (e *Engine) syncHostRoutesLocked(changed bool, run func(string, ...string) 
 			pending[ip] = d
 			continue
 		}
+		// A failed delete may have meant the old route was already
+		// gone. A successful add supersedes any pending removal.
+		delete(e.pendingHostDeletes, ip)
 		e.hostRoutes[ip] = d
 	}
 	e.pendingHosts = pending
@@ -394,6 +415,20 @@ func hostRouteArgs(op string, ip netip.Addr, via defaultRoute) []string {
 func (e *Engine) delHostRoute(ip netip.Addr, via defaultRoute, run func(string, ...string) error) {
 	if err := run("/sbin/route", hostRouteArgs("delete", ip, via)...); err != nil {
 		e.log.Debug("server route not removed", "err", err)
+		if e.pendingHostDeletes == nil {
+			e.pendingHostDeletes = map[netip.Addr]defaultRoute{}
+		}
+		e.pendingHostDeletes[ip] = via
+	}
+}
+
+func (e *Engine) clearHostRoutesLocked(run func(string, ...string) error, read func() (map[netip.Addr]defaultRoute, error)) {
+	e.reconcileHostRoutesLocked(true, nil, run, read)
+	// There is no next tick after Stop. Give a transient failure one
+	// checked retry, without delaying shutdown indefinitely.
+	if len(e.pendingHostDeletes) != 0 {
+		e.reconcileHostRoutesLocked(false, nil, run, read)
+		e.pendingHostDeletes = nil
 	}
 }
 
@@ -694,11 +729,7 @@ func (e *Engine) ResetConnections() {
 // the routes into it).
 func (e *Engine) teardown() {
 	e.netMu.Lock()
-	for ip, via := range e.hostRoutes {
-		e.delHostRoute(ip, via, run)
-	}
-	e.hostRoutes = map[netip.Addr]defaultRoute{}
-	e.pendingHosts = nil
+	e.clearHostRoutesLocked(run, readServerRoutes)
 	e.def4, e.def6 = defaultRoute{}, defaultRoute{}
 	e.syncScopedLocked(true, run)
 	if e.dev != nil {
