@@ -65,9 +65,10 @@ type Engine struct {
 	def6  defaultRoute
 	// hostRoutes are the server routes in place, by address, with the
 	// gateway they go through.
-	hostRoutes map[netip.Addr]defaultRoute
-	serverIPs  []netip.Addr
-	routes6    bool
+	hostRoutes   map[netip.Addr]defaultRoute
+	pendingHosts map[netip.Addr]defaultRoute // failed adds, retried even on a steady network
+	serverIPs    []netip.Addr
+	routes6      bool
 	// A partial pair stays in place until the missing half succeeds.
 	pending6 []string
 	// scoped4 and scoped6 are the scoped default routes HyRoute added on
@@ -195,7 +196,7 @@ func (e *Engine) Start() error {
 // after the server routes (already known servers keep reaching Hysteria).
 func (e *Engine) routeAllLocked() error {
 	e.syncScopedLocked(true, run)
-	e.syncHostRoutesLocked()
+	e.syncHostRoutesLocked(true, run)
 	if e.dnsCapture {
 		e.syncDNSRoutesLocked()
 	}
@@ -312,12 +313,15 @@ func (e *Engine) SetServerIPs(ips []netip.Addr) error {
 	defer e.netMu.Unlock()
 	e.serverIPs = ips
 	if e.running.Load() && !e.failed.Load() {
-		e.syncHostRoutesLocked()
+		e.syncHostRoutesLocked(true, run)
 	}
 	return nil
 }
 
-func (e *Engine) syncHostRoutesLocked() {
+func (e *Engine) syncHostRoutesLocked(changed bool, run func(string, ...string) error) {
+	if !changed && len(e.pendingHosts) == 0 {
+		return
+	}
 	want := map[netip.Addr]bool{}
 	for _, ip := range e.serverIPs {
 		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
@@ -331,10 +335,11 @@ func (e *Engine) syncHostRoutesLocked() {
 			d = e.def6
 		}
 		if !want[ip] || via != d {
-			e.delHostRoute(ip, via)
+			e.delHostRoute(ip, via, run)
 			delete(e.hostRoutes, ip)
 		}
 	}
+	var pending map[netip.Addr]defaultRoute
 	for ip := range want {
 		if _, ok := e.hostRoutes[ip]; ok {
 			continue
@@ -346,14 +351,27 @@ func (e *Engine) syncHostRoutesLocked() {
 		if d.Index == 0 {
 			continue
 		}
-		if err := e.addHostRoute(ip, d); err != nil {
+		// Clean up a stale route from a crash only on the first attempt.
+		// A route added by somebody else in the meantime is not ours.
+		retry := e.pendingHosts[ip] == d
+		if !retry {
+			run("/sbin/route", hostRouteArgs("delete", ip, d)...)
+		}
+		if err := run("/sbin/route", hostRouteArgs("add", ip, d)...); err != nil {
 			// Its packets reach the device then and go out direct as
 			// HyRoute's own (exclusion: hysteria), only slower.
-			e.log.Warn("server route not added", "err", err)
+			if !retry {
+				e.log.Warn("server route not added", "err", err)
+			}
+			if pending == nil {
+				pending = make(map[netip.Addr]defaultRoute)
+			}
+			pending[ip] = d
 			continue
 		}
 		e.hostRoutes[ip] = d
 	}
+	e.pendingHosts = pending
 }
 
 func hostRouteArgs(op string, ip netip.Addr, via defaultRoute) []string {
@@ -373,12 +391,7 @@ func hostRouteArgs(op string, ip netip.Addr, via defaultRoute) []string {
 	return args
 }
 
-func (e *Engine) addHostRoute(ip netip.Addr, via defaultRoute) error {
-	run("/sbin/route", hostRouteArgs("delete", ip, via)...) // a stale one from a crash
-	return run("/sbin/route", hostRouteArgs("add", ip, via)...)
-}
-
-func (e *Engine) delHostRoute(ip netip.Addr, via defaultRoute) {
+func (e *Engine) delHostRoute(ip netip.Addr, via defaultRoute, run func(string, ...string) error) {
 	if err := run("/sbin/route", hostRouteArgs("delete", ip, via)...); err != nil {
 		e.log.Debug("server route not removed", "err", err)
 	}
@@ -646,8 +659,8 @@ func (e *Engine) watchNetwork() {
 	// A route command may fail while a new gateway is coming up. The
 	// next check sees the same gateway, but must still finish the work.
 	e.syncScopedLocked(changed, run)
+	e.syncHostRoutesLocked(changed, run)
 	if changed {
-		e.syncHostRoutesLocked()
 		e.SysDNS.Kick()
 	}
 	e.addRoutes6Locked(run) // after the servers' routes, as at the start
@@ -682,9 +695,10 @@ func (e *Engine) ResetConnections() {
 func (e *Engine) teardown() {
 	e.netMu.Lock()
 	for ip, via := range e.hostRoutes {
-		e.delHostRoute(ip, via)
+		e.delHostRoute(ip, via, run)
 	}
 	e.hostRoutes = map[netip.Addr]defaultRoute{}
+	e.pendingHosts = nil
 	e.def4, e.def6 = defaultRoute{}, defaultRoute{}
 	e.syncScopedLocked(true, run)
 	if e.dev != nil {
