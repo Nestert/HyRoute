@@ -391,7 +391,7 @@
 
   {#if list.length > 1}
     <div class="row tools">
-      <input class="grow search" type="text" placeholder="Найти сервер: название, адрес, подписка" bind:value={query} />
+      <input class="grow search" type="text" placeholder="Найти сервер" aria-label="Найти сервер" title="Поиск по названию, адресу или подписке" bind:value={query} />
       {#if sections.length}
         <select class="scope" bind:value={place} title="Какие серверы показывать: все или одной подписки">
           <option value="*">Все серверы</option>
@@ -446,9 +446,9 @@
           <Icon name="star" size={18} />
         </button>
         <div class="grow info">
-          <div class="name ellipsis" title={dense ? usedText(p) : undefined}>{hide(p.name)}</div>
+          <div class="name ellipsis" title={dense && usedText(p) ? hide(p.name) + ' · ' + usedText(p) : hide(p.name)}>{hide(p.name)}</div>
           <div class="meta">
-            <span class="mono ellipsis">{hide(p.server)}</span>
+            <span class="mono ellipsis" title={hide(p.server)}>{hide(p.server)}</span>
             {#if p.via}<span class="badge">через {profileName(p.via)}</span>{/if}
             {#if p.source && scope === '*' && !(dense && places > 1 && !ranked)}<span class="badge"><Icon name="rss" size={11} />{hide(p.sourceName)}</span>{/if}
             {#if p.missing}<span class="badge warn-b" title="Сервер пропал из подписки, но его используют правила">нет в подписке</span>{/if}
@@ -538,6 +538,7 @@
   .tabs { justify-self: start; }
   header { align-items: flex-start; }
   .sub { margin: 4px 0 0; }
+  header .grow { flex-basis: 220px; }
   textarea { width: 100%; }
   .tools { gap: 10px; align-items: center; flex-wrap: wrap; }
   .tools button { white-space: nowrap; }
@@ -555,14 +556,14 @@
   .list.dense .state { font-size: 12.5px; }
   .place { display: flex; align-items: baseline; gap: 10px; margin: 8px 2px 0; }
   .place:first-child { margin-top: 0; }
-  .srv { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+  .srv { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; }
   .srv.main { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
   .srv.missing { border-style: dashed; }
   .skipped { margin: 4px 0 0; padding-left: 18px; }
   .star { color: var(--faint); }
   .star.on { color: var(--warn); }
   .star.on :global(svg) { fill: currentColor; }
-  .info { display: grid; gap: 3px; }
+  .info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; flex-basis: 160px; }
   .name { font-weight: 650; font-size: 14.5px; }
   .meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
   .warn-b { color: var(--warn); }
@@ -575,7 +576,8 @@
   .ping.slow { color: var(--warn); }
   .ping.dead { color: var(--block); }
   .list.dense .ping { font-size: 12.5px; }
-  .acts { display: flex; }
+  .acts { display: flex; margin-left: auto; }
+  .meta .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .empty { display: flex; gap: 16px; align-items: center; color: var(--muted); }
   .own { display: flex; gap: 14px; align-items: center; color: var(--muted); }
   .own b { color: var(--text); }

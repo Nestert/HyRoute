@@ -86,7 +86,7 @@
   {#if !undoOnly}
   <p class="muted small">
     Серверы, подписки, правила, прокси и настройки в одном файле <code>.hyroute-backup</code> — для переноса на другой компьютер или на случай переустановки
-    Windows.
+    {ui.mac ? 'macOS' : 'Windows'}.
   </p>
   <div class="row">
     <button class="primary" onclick={() => ((saving = true), note(''))}><Icon name="download" size={15} />Сохранить копию…</button>

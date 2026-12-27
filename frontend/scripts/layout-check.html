@@ -1,0 +1,174 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute window layout check</title>
+<!-- Run after npm run build. Serve frontend/ on localhost and open
+     /scripts/layout-check.html. No running service or npm test dependencies. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" style="border:0"></iframe>
+<script type="module">
+  // Inject before the bundle runs. Use an in-memory store even when this
+  // page shares an origin with a developer's regular browser preview.
+  function fixture(step) {
+    const store = new Map([['hyroute.expert', '1'], ['hyroute.setup.done', '1']]);
+    if (step && step !== 'update') store.set('hyroute.setup.step', step);
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    const name = 'Gateway-' + 'x'.repeat(110);
+    const server = 'a'.repeat(60) + '.' + 'b'.repeat(60) + '.example';
+    const data = {
+      Platform: 'macos', StartupNotice: '', Updates: {}, System: { protectedLocation: true },
+      CheckProfile: { ok: true, steps: [], latencyMs: 22 },
+      Status: { state: 'disconnected', mainId: 's', main: name, tunnels: [], warnings: [] },
+      Settings: { defaultAction: 'direct', rules: [{ name, enabled: true, domains: [server], action: 'tunnel', profile: 's' }] },
+      RunningApps: [{ name: 'Terminal', path: '/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal', system: true, windowed: true, count: 1 }],
+      Groups: { groups: [] }, Profiles: [{ id: 's', name, main: true, server, protocol: 'hysteria2', usedBy: [] }],
+      Proxies: [{ id: 'p', name, profile: 's', addresses: ['127.0.0.1:1080'] }],
+    };
+    if (step === 'scroll') {
+      const rule = data.Settings.rules[0];
+      data.Settings.rules = Array.from({ length: 16 }, (_, i) => ({ ...rule, name: 'Rule ' + i }));
+    }
+    if (step === 'update') {
+      data.Updates = new Promise(resolve => {
+        window.offerUpdate = () => resolve({
+          current: '1.0.0', app: { version: '1.1.0', size: 30000000, notes: (name + '\n').repeat(40) },
+        });
+      });
+      data.SkipAppVersion = null;
+    }
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method) => {
+        if (!(method in data)) throw Error('Unavailable in layout fixture: ' + method);
+        return structuredClone(await data[method]);
+      },
+    } } };
+  }
+
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const failures = [];
+  const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    async function load(step = '') {
+      const loaded = new Promise(resolve => frame.onload = resolve);
+      frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+        .replace('<head>', '<head><script>(' + fixture.toString() + ')(' + JSON.stringify(step) + ')<\/script>');
+      await loaded;
+      await wait();
+    }
+    await load();
+    const doc = frame.contentDocument;
+    const find = selector => doc.querySelector(selector);
+    const sections = [['home', '.main-select'], ['rules', '.rule .body'], ['servers', '.srv'], ['proxies', '.proxy']];
+    for (const [width, height] of [[900, 560], [900, 522], [1180, 760], [390, 844]]) {
+      frame.width = width;
+      frame.height = height;
+      await wait();
+      const select = find('.compact-nav select');
+      if (doc.querySelectorAll('nav .nav').length !== 12) throw Error('Expert menu not loaded');
+      for (const [id, selector] of sections) {
+        if (select?.clientWidth) {
+          select.value = id;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          const index = ['home', 'rules', 'servers', 'subs', 'dpi', 'proxies'].indexOf(id);
+          doc.querySelectorAll('nav .nav')[index].click();
+        }
+        await wait();
+        if (!find(selector)) throw Error('Missing fixture for ' + id);
+        const page = find('main .page');
+        if (page.scrollWidth > page.clientWidth + 1) failures.push(width + '×' + height + ' ' + id + ' overflow');
+      }
+      for (const el of doc.querySelectorAll('aside button, .compact-nav select')) {
+        const b = el.getBoundingClientRect();
+        if (b.width && (b.top < 0 || b.bottom > height || b.left < 0 || b.right > width)) {
+          failures.push(width + '×' + height + ' ' + el.textContent.trim() + ' out of view');
+        }
+      }
+    }
+    frame.width = 900;
+    frame.height = 560;
+    await wait();
+    doc.querySelectorAll('nav .nav')[1].click();
+    await wait();
+    find('.rule .body').click();
+    await wait();
+    const pickerButton = Array.from(doc.querySelectorAll('.editor .browse'))
+      .find(button => button.textContent.includes('Запущенные'));
+    if (!pickerButton) throw Error('Missing app picker button');
+    pickerButton.click();
+    await wait();
+    if (find('.picker .app .faint')?.textContent !== '/System/Applications/Utilities/Terminal.app/Contents/MacOS') {
+      failures.push('Wrong parent folder in app picker');
+    }
+    if (!find('.picker .top')?.textContent.includes('macOS')) failures.push('Wrong platform in app picker');
+    // Both pages must actually scroll, otherwise the browser may clamp
+    // the old position to zero even if the panel is being reused.
+    frame.height = 522;
+    await load('scroll');
+    const scrolled = frame.contentDocument;
+    const panelHere = () => scrolled.querySelector('main .page');
+    panelHere().scrollTop = panelHere().scrollHeight;
+    if (!panelHere().scrollTop) failures.push('Expected a scrollable home page');
+    scrolled.querySelectorAll('nav .nav')[1].click();
+    await wait();
+    if (panelHere().scrollHeight <= panelHere().clientHeight) failures.push('Expected a scrollable rules page');
+    if (panelHere().scrollTop) failures.push('Rules opened with the scroll position of Home');
+    frame.height = 560;
+    await load('server');
+    const setup = frame.contentDocument.querySelector('.setup');
+    if (setup.querySelector('textarea').clientHeight < 50) failures.push('Collapsed setup input');
+    if (setup.querySelector('kbd').textContent !== '⌘') failures.push('Wrong paste shortcut');
+    for (const height of [560, 522]) {
+      frame.width = 900;
+      frame.height = height;
+      await wait();
+      const field = setup.querySelector('textarea');
+      const bodyBottom = setup.querySelector('.body').getBoundingClientRect().bottom;
+      const actions = field.nextElementSibling.querySelectorAll('button');
+      if (actions.length !== 2 || [...actions].some(el => el.getBoundingClientRect().bottom > bodyBottom + 1)) {
+        failures.push('Setup import actions clipped at 900×' + height);
+      }
+    }
+    frame.width = 390;
+    frame.height = 844;
+    await wait();
+    const panel = setup.querySelector('.body');
+    if (panel.scrollWidth > panel.clientWidth + 1) failures.push('Setup panel overflow');
+    panel.scrollTop = panel.scrollHeight;
+    setup.querySelector('.nav .big').click();
+    await wait();
+    if (panel.scrollTop) failures.push('Setup retained the previous scroll position');
+    await load('mode');
+    const nav = frame.contentDocument.querySelector('.wz .nav');
+    if (nav.scrollWidth > nav.clientWidth + 1) failures.push('Wizard footer overflow');
+
+    frame.width = 900;
+    frame.height = 522;
+    await load('update');
+    const win = frame.contentWindow;
+    const power = win.document.querySelector('button.power');
+    power.focus();
+    win.offerUpdate();
+    await wait();
+    const offer = win.document.querySelector('.dialog');
+    if (!offer) throw Error('Update offer missing');
+    power.focus();
+    if (!offer.contains(win.document.activeElement) || win.document.activeElement.matches('button')) {
+      failures.push('Update can activate a background control or select an action without user input');
+    }
+    if (offer.querySelector('.end').getBoundingClientRect().bottom > offer.getBoundingClientRect().bottom) {
+      failures.push('Update actions clipped');
+    }
+    offer.querySelector('.end button').click();
+    await wait();
+    if (win.document.activeElement !== power) failures.push('Focus not restored after postponing the update');
+  } catch (error) {
+    failures.push(error.message);
+  }
+  result.textContent = failures.length ? 'FAIL\n' + failures.join('\n') : 'PASS';
+  document.body.dataset.status = failures.length ? 'fail' : 'pass';
+</script>

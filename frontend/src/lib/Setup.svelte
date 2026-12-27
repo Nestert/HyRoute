@@ -45,7 +45,10 @@
   let error = $state('');
   let busy = $state(false);
 
+  let body = $state<HTMLDivElement>();
+
   function goto(id: string) {
+    body?.scrollTo(0, 0);
     step = id;
     error = '';
     setSetupStep(id);
@@ -347,7 +350,7 @@
       }}
     />
   {:else}
-  <div class="body">
+  <div class="body" bind:this={body}>
     {#if ui.status?.loadError}<div class="note error">Настройки не загружены: {hide(ui.status.loadError)}</div>{/if}
     {#if step === 'hello'}
       <h1>Добро пожаловать!</h1>
@@ -403,15 +406,15 @@
       {/if}
     {:else if step === 'server'}
       <h1>Добавьте ваш VPN-сервер</h1>
-      <p class="lead">Вам должны были дать ссылку или конфиг. Подходит любой из этих видов:</p>
+      <p class="lead">Скопируйте ссылку или конфиг целиком. Подойдёт один из трёх вариантов.</p>
       <ul class="kinds">
-        <li><b>ссылка на сервер</b> — начинается с <code>hysteria2://</code>, <code>hy2://</code> или <code>vless://</code>;</li>
-        <li><b>ключ или конфиг AmneziaWG</b> — ключ <code>vpn://</code> из приложения Amnezia или текст конфига, который начинается со строки <code>[Interface]</code> (WireGuard тоже подходит);</li>
-        <li><b>ссылка подписки</b> — начинается с <code>https://</code>. По ней HyRoute сам получит список серверов и будет его обновлять.</li>
+        <li><b>Ссылка на сервер</b> начинается с <code>hysteria2://</code>, <code>hy2://</code> или <code>vless://</code>.</li>
+        <li><b>Ключ Amnezia</b> начинается с <code>vpn://</code>, а <b>конфиг AmneziaWG или WireGuard</b> с <code>[Interface]</code>.</li>
+        <li><b>Ссылка на подписку</b> начинается с <code>https://</code>. HyRoute сам обновит список серверов.</li>
       </ul>
       <p>
-        Скопируйте ссылку целиком (обычно она длинная, это нормально) и нажмите «Вставить из буфера». Или щёлкните по полю и нажмите
-        <kbd>Ctrl</kbd>+<kbd>V</kbd>.
+        Нажмите «Вставить из буфера» или выберите поле и нажмите
+        <kbd>{ui.mac ? '⌘' : 'Ctrl'}</kbd>+<kbd>V</kbd>.
       </p>
       <textarea
         rows="3"
@@ -665,6 +668,10 @@
     animation: fade 0.15s ease-out;
   }
   .top { display: flex; align-items: center; gap: 10px; padding: 14px 24px; font-size: 15px; min-height: 66px; }
+  @media (max-width: 520px) {
+    .top { flex-wrap: wrap; padding: 10px 12px; gap: 6px; }
+    .top .ghost { padding-inline: 6px; }
+  }
   .logo {
     width: 30px;
     height: 30px;
@@ -694,7 +701,8 @@
   .progress li.past .num { background: var(--accent-soft); color: var(--accent); }
   .progress li.past { color: var(--muted); }
 
-  .body { flex: 1; overflow: auto; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 28px 20px; display: flex; flex-direction: column; gap: 12px; user-select: text; }
+  .body { flex: 1; overflow: auto; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 28px 20px; display: flex; flex-direction: column; gap: 12px; user-select: text; overflow-wrap: anywhere; }
+  .body > * { flex-shrink: 0; }
   .body h1 { font-size: 26px; margin-bottom: 2px; }
   .body p { margin: 0; }
   .lead { font-size: 15px; }
@@ -713,7 +721,7 @@
   .box .row { margin-top: 8px; }
   .wrap { flex-wrap: wrap; }
 
-  .big-select { font-size: 15px; padding: 9px 12px; max-width: 460px; }
+  .big-select { font-size: 15px; padding: 9px 12px; max-width: min(100%, 460px); }
 
   .verdict { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--radius); font-size: 14px; }
   .verdict b { font-size: 16px; }
@@ -734,14 +742,33 @@
   .opt > span { display: grid; gap: 3px; }
   .opt > span > span { color: var(--muted); font-size: 13px; }
 
-  .summary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; padding: 14px 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
+  .summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; padding: 14px 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border); }
   .summary > div { display: contents; }
 
-  .nav { display: flex; align-items: center; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface); }
+  .nav { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; padding: 14px 28px 18px; border-top: 1px solid var(--border); background: var(--surface); }
   .nav .big { padding: 10px 22px; font-size: 15px; font-weight: 600; }
 
+  @media (min-width: 721px) and (max-height: 620px) {
+    .top { min-height: 52px; padding-block: 8px; }
+    .progress { padding-block: 4px 10px; }
+    .body { gap: 8px; padding-block: 4px 12px; }
+    .nav { padding-block: 8px 10px; }
+  }
   @media (max-width: 720px) {
     .progress .lbl { display: none; }
     .progress li.now .lbl { display: inline; }
+  }
+  @media (max-width: 520px) {
+    .progress { padding: 4px 12px 12px; gap: 4px; }
+    .progress li + li::before { width: 12px; }
+    .body { padding-inline: 16px; }
+    .body h1 { font-size: 22px; }
+    .summary { grid-template-columns: minmax(0, 1fr); }
+    .nav { padding: 10px 14px; }
+    .nav .big { padding: 9px 12px; }
+    .nav .ghost { margin-right: auto; }
+  }
+  @media (max-width: 380px) {
+    .progress li.now .lbl { display: none; }
   }
 </style>

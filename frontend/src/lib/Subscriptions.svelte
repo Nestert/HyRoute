@@ -489,7 +489,7 @@
 </div>
 
 <style>
-  .layout { display: grid; gap: 16px; max-width: 1000px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 16px; max-width: 1000px; }
   .sub { margin: 4px 0 0; }
   .small { font-size: 12px; }
   p.small { margin: 0 0 10px; }
@@ -507,7 +507,7 @@
   .support { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 0 30px; min-width: 0; }
   .sel { user-select: text; overflow-wrap: anywhere; min-width: 0; }
   .small-btn { padding: 3px 8px; font-size: 12px; }
-  .sub-text { min-width: 0; }
+  .sub-text { min-width: 0; flex-basis: 200px; }
   .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 30px; }
   .name { font-weight: 600; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 0 30px; }

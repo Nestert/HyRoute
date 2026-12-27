@@ -474,7 +474,7 @@
 </div>
 
 <style>
-  .page-wrap { display: grid; gap: 12px; }
+  .page-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .sub { margin: 4px 0 0; }
   .toolbar select { min-width: 160px; }
   .search { max-width: 340px; }

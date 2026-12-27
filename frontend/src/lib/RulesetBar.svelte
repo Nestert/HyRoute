@@ -318,8 +318,8 @@
 {/if}
 
 <style>
-  .rsbar { position: relative; }
-  .rsbar > button { max-width: 320px; }
+  .rsbar { position: relative; max-width: 100%; }
+  .rsbar > button { max-width: min(320px, 100%); }
   .rsbar > button b { max-width: 180px; display: inline-block; vertical-align: bottom; }
   .spin { display: inline-flex; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -344,7 +344,7 @@
   .main:hover:not(:disabled) { background: none; }
   .main[aria-disabled='true'] { cursor: default; }
   .mark { width: 15px; flex: none; display: inline-flex; color: var(--accent); }
-  .text { display: grid; gap: 1px; }
+  .text { display: grid; min-width: 0; gap: 1px; }
   .name { max-width: 100%; }
   .sub { font-size: 12px; color: var(--muted); max-width: 100%; }
   .sub.bad { color: var(--block); }
@@ -358,8 +358,8 @@
   .new:hover:not(:disabled) { background: var(--surface-2); }
   .menu-error { color: var(--block); padding: 10px 12px; font-size: 13px; user-select: text; }
   .menu-loading { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; }
-  @media (max-width: 700px) {
+  @media (max-width: 899px) {
     .acts { opacity: 1; }
-    .menu { right: auto; left: 0; }
+    .menu { right: auto; left: 0; max-width: calc(100vw - 32px); }
   }
 </style>

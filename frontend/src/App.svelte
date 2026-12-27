@@ -44,6 +44,14 @@
   ];
   const shown = $derived(pages.filter((p) => (ui.expert || !p.expert) && !(ui.mac && p.windows)));
 
+  // Both navigation layouts show the same counts, including subscription alerts.
+  function badge(id: string) {
+    if (id === 'rules') return st?.warnings?.length ?? 0;
+    if (id === 'subs') return subAlerts().length;
+    if (id === 'settings' && (updates?.app || updates?.coreUpdate || (updates?.xray?.update && hasVLESS))) return 1;
+    return 0;
+  }
+
   function stored(): string {
     try {
       let v = localStorage.getItem('hyroute.page');
@@ -264,14 +272,23 @@
       <span class="logo"><Icon name="shield" size={18} stroke={2.2} /></span>
       HyRoute
     </div>
+    <div class="compact-nav">
+      <select aria-label="Раздел" value={page} onchange={(e) => go(e.currentTarget.value)}>
+        {#each shown as p (p.id)}
+          {@const count = badge(p.id)}
+          <option value={p.id}>{p.label}{count ? ' (' + count + ')' : ''}</option>
+        {/each}
+      </select>
+    </div>
     <nav>
       {#each shown as p (p.id)}
+        {@const count = badge(p.id)}
         <button class="nav" class:active={page === p.id} onclick={() => go(p.id)}>
           <Icon name={p.icon} />
           <span>{p.label}</span>
-          {#if p.id === 'rules' && st?.warnings?.length}<span class="count warn">{st.warnings.length}</span>{/if}
-          {#if p.id === 'settings' && (updates?.app || updates?.coreUpdate || (updates?.xray?.update && hasVLESS))}<span class="count">1</span>{/if}
-          {#if p.id === 'subs' && subAlerts().length}<span class="count warn" title="Подписки, которые скоро закончатся или закончились">{subAlerts().length}</span>{/if}
+          {#if count}
+            <span class="count" class:warn={p.id !== 'settings'} title={p.id === 'subs' ? 'Подписки, которые скоро закончатся или закончились' : undefined}>{count}</span>
+          {/if}
         </button>
       {/each}
     </nav>
@@ -283,6 +300,8 @@
     <button
       class="nav privacy"
       class:on={ui.privacy}
+      aria-label="Скрыть данные"
+      aria-pressed={ui.privacy}
       onclick={() => setPrivacy(!ui.privacy)}
       title="Скрыть IP-адреса, сайты, адреса серверов и ссылки подписок (для скриншотов и отправки логов)"
     >
@@ -343,36 +362,39 @@
       {/if}
     </div>
 
-    <div class="page">
-      {#key ui.reloadKey}
-      {#if page === 'home'}
-        {#if !setup}<SharedDNSNotice {go} />{/if}
-        <Home {go} onsetup={() => (setup = true)} />
-      {:else if page === 'rules'}
-        <Rules />
-      {:else if page === 'servers'}
-        <Profiles onchange={refreshProfiles} />
-      {:else if page === 'subs'}
-        <Subscriptions onchange={refreshProfiles} />
-      {:else if page === 'proxies'}
-        <Proxies />
-      {:else if page === 'networks'}
-        <Networks {go} />
-      {:else if page === 'dpi'}
-        <Zapret {go} />
-      {:else if page === 'lists'}
-        <Lists />
-      {:else if page === 'connections'}
-        <Connections {go} />
-      {:else if page === 'stats'}
-        <Stats />
-      {:else if page === 'logs'}
-        <Logs />
-      {:else}
-        <System {updates} onupdates={refreshUpdates} oninstall={() => (showUpdate = true)} {installCore} {coreInstalling} onsetup={() => (setup = true)} />
-      {/if}
-      {/key}
-    </div>
+    <!-- Reset scroll only when moving to a different section. -->
+    {#key page}
+      <div class="page">
+        {#key ui.reloadKey}
+        {#if page === 'home'}
+          {#if !setup}<SharedDNSNotice {go} />{/if}
+          <Home {go} onsetup={() => (setup = true)} />
+        {:else if page === 'rules'}
+          <Rules />
+        {:else if page === 'servers'}
+          <Profiles onchange={refreshProfiles} />
+        {:else if page === 'subs'}
+          <Subscriptions onchange={refreshProfiles} />
+        {:else if page === 'proxies'}
+          <Proxies />
+        {:else if page === 'networks'}
+          <Networks {go} />
+        {:else if page === 'dpi'}
+          <Zapret {go} />
+        {:else if page === 'lists'}
+          <Lists />
+        {:else if page === 'connections'}
+          <Connections {go} />
+        {:else if page === 'stats'}
+          <Stats />
+        {:else if page === 'logs'}
+          <Logs />
+        {:else}
+          <System {updates} onupdates={refreshUpdates} oninstall={() => (showUpdate = true)} {installCore} {coreInstalling} onsetup={() => (setup = true)} />
+        {/if}
+        {/key}
+      </div>
+    {/key}
   </main>
   <Toasts />
 </div>
@@ -413,7 +435,9 @@
   }
   :global(:root[data-accent='rainbow']) .logo { background: linear-gradient(135deg, #ff4d4d, #ffb84d, #4dd97a, #4db8ff, #a64dff); }
 
-  nav { display: flex; flex-direction: column; gap: 2px; }
+  .compact-nav { display: none; }
+  nav { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; }
+  .brand, .nav, .side-status { flex: none; }
 
   .nav {
     justify-content: flex-start;
@@ -448,9 +472,48 @@
 
   .privacy.on { color: var(--accent); }
 
-  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .banners { padding: 0 28px; }
-  .banners:not(:empty) { padding-top: 14px; }
-  .banners .note { margin: 0 0 8px; }
+  main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .banners { padding-inline: 28px; max-height: 35%; overflow: auto; }
+  .banners .note { margin: 0 0 8px; overflow-wrap: anywhere; }
+  .banners .note:first-child { margin-top: 14px; }
+  .banners .grow { flex-basis: 220px; }
   .page { flex: 1; min-height: 0; overflow: auto; padding: 24px 28px 28px; }
+
+  /* The window height includes the macOS title bar. Leave the status and
+     privacy toggle in view even if the section list needs to scroll. */
+  @media (max-height: 700px) {
+    aside { padding-block: 10px; gap: 2px; }
+    .brand { padding-block: 0 6px; }
+    nav { gap: 1px; }
+    .nav { padding-block: clamp(4px, calc(4vh - 17px), 9px); }
+    .side-status { padding-block: 6px; }
+    .page { padding-block: 16px; }
+  }
+
+  @media (max-width: 800px) {
+    .app { flex-direction: column; }
+    aside {
+      width: 100%;
+      flex-direction: row;
+      align-items: center;
+      padding: 8px 12px;
+      gap: 8px;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    nav, aside > .grow { display: none; }
+    .brand { padding: 0; }
+    .compact-nav { display: block; flex: 1; min-width: 0; }
+    .compact-nav select { width: 100%; max-width: 250px; }
+    .privacy { width: auto; }
+    .page { padding: 16px; }
+    .banners { padding-inline: 16px; }
+  }
+  @media (max-width: 600px) {
+    .brand, .privacy span { display: none; }
+    .privacy, .side-status { padding: 7px; }
+    .side-status { max-width: 48%; gap: 6px; }
+    .page { padding: 12px; }
+    .banners { padding-inline: 12px; }
+  }
 </style>

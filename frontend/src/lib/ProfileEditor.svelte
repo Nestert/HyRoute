@@ -504,7 +504,7 @@
 
 <style>
   .dialog { width: min(720px, 94vw); }
-  .grid { display: grid; grid-template-columns: 150px 1fr; gap: 10px 14px; align-items: center; }
+  .grid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px 14px; align-items: center; }
   .grid > label:not(.check) { color: var(--muted); }
   .adv { margin-top: 14px; }
   .adv summary { cursor: pointer; color: var(--muted); margin-bottom: 10px; }
@@ -514,4 +514,8 @@
   textarea.mono { width: 100%; }
   input.num { width: 90px; }
   p.hint { margin: 0; }
+  @media (max-width: 600px) {
+    .grid { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+    .grid > label:not(.check) { margin-top: 6px; }
+  }
 </style>
