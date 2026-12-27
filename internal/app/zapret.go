@@ -36,8 +36,9 @@ type zapretState struct {
 	zapretCfg  zapret.Settings
 	zapretErr  error // zapret.json did not load: nothing is written
 	zapretRun  *zapret.Runner
-	zapretDir  string // winws2's folder once staged
-	zapretPrep string // why it could not be staged
+	runnerOnce sync.Once // ZapretInfo can read status without zapretMu
+	zapretDir  string    // winws2's folder once staged
+	zapretPrep string    // why it could not be staged
 	zapretArgs []string
 	// zapretExtra: HyRoute's own hosts in the running bypass's lists (the
 	// Cloudflare domains of «Telegram без VPN»; nil: none).
@@ -238,9 +239,9 @@ func (c *Controller) StartZapret() {
 }
 
 func (c *Controller) zapretRunner() *zapret.Runner {
-	if c.zapretRun == nil {
+	c.runnerOnce.Do(func() {
 		c.zapretRun = &zapret.Runner{Log: c.Log, OnChange: c.changed, Spawn: zapretSpawn}
-	}
+	})
 	return c.zapretRun
 }
 
@@ -765,6 +766,16 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 	return out
 }
 
+// applySavedZapretLocked publishes the saved view before notifying the
+// page. The refresh can run while zapretMu is still held, or while the
+// next background check already holds it, and must see the new settings.
+func (c *Controller) applySavedZapretLocked() {
+	c.zapretApplyLocked()
+	pick, busy, _ := c.pickState()
+	c.zapretInfoLocked(pick, busy)
+	c.changed()
+}
+
 // SaveZapret saves the page and applies it.
 func (c *Controller) SaveZapret(in ZapretInput) error {
 	c.zapretMu.Lock()
@@ -801,8 +812,7 @@ func (c *Controller) SaveZapret(in ZapretInput) error {
 	}
 	c.zapretCfg = next
 	c.Log.Info("zapret: settings saved", "on", next.Enabled, "targets", len(next.Targets), "sites", len(next.Sites))
-	c.zapretApplyLocked()
-	c.changed()
+	c.applySavedZapretLocked()
 	return nil
 }
 
@@ -1471,8 +1481,7 @@ func (c *Controller) ZapretViaVPN(in ZapretViaInput) error {
 	}
 	c.zapretCfg = next
 	c.Log.Info("zapret: target through the VPN", "target", in.Target, "byRules", via == zapret.ViaRules, "edited", in.EditRule != "")
-	c.zapretApplyLocked()
-	c.changed()
+	c.applySavedZapretLocked()
 	return nil
 }
 
