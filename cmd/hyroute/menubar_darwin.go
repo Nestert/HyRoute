@@ -162,6 +162,13 @@ func (m *menubar) ready() {
 
 // openWindow starts HyRoute.app (or brings its window up).
 func openWindow() {
+	// A bundle-ID lookup can pick an old download or the service's staging
+	// copy when several versions are registered with Launch Services.
+	if v, err := installedVersion(installedApp); err == nil && v == version {
+		if exec.Command("/usr/bin/open", installedApp).Run() == nil {
+			return
+		}
+	}
 	exec.Command("/usr/bin/open", "-b", "com.hyroute.app").Run()
 }
 

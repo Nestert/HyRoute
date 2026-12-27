@@ -32,6 +32,7 @@ import (
 // as on Windows. Its calls go to the service over the socket.
 type Bridge struct {
 	peer    *uirpc.Peer
+	app     string
 	ctx     atomic.Pointer[context.Context]
 	unsaved atomic.Int32
 	closing atomic.Bool
@@ -57,7 +58,7 @@ func (b *Bridge) context() context.Context {
 
 // connectService connects to the service, installing it first (the
 // administrator's password) when it is missing or of another version.
-func connectService() (*uirpc.Peer, error) {
+func connectService(app string) (*uirpc.Peer, error) {
 	c, err := net.Dial("unix", sockPath)
 	installed := false
 	if err != nil {
@@ -106,13 +107,13 @@ func connectService() (*uirpc.Peer, error) {
 			// A newer service: this app is older (its update could not
 			// replace it, or an old copy was opened). It updates itself
 			// and never puts its older service in place of the new one.
-			return nil, updateSelf(svc)
+			return nil, updateSelf(app, svc)
 		}
 		// Another version: this app's copy replaces it.
 		if err := asAdmin("--install-service"); err != nil {
 			return nil, err
 		}
-		return connectService()
+		return connectService(app)
 	}
 	return p, nil
 }
@@ -129,17 +130,24 @@ func ownApp() string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(exe)))
 }
 
+func replaceFromStage(app, svc string) error {
+	if needsInstallation(app) {
+		return errTemporaryApp
+	}
+	m, err := update.VerifyApp(appStageDir)
+	if err != nil {
+		return err
+	}
+	if release.Compare(m.Version, svc) != 0 {
+		return fmt.Errorf("копия HyRoute.app службы версии %s", m.Version)
+	}
+	return replaceBundle(filepath.Join(appStageDir, update.AppBundle), app)
+}
+
 // updateSelf replaces this app with the service's copy of version svc
 // (appStageDir) and opens it; it returns only when that failed.
-func updateSelf(svc string) error {
-	app := ownApp()
-	m, err := update.VerifyApp(appStageDir)
-	if err == nil && release.Compare(m.Version, svc) != 0 {
-		err = fmt.Errorf("копия HyRoute.app службы версии %s", m.Version)
-	}
-	if err == nil {
-		err = replaceBundle(filepath.Join(appStageDir, update.AppBundle), app)
-	}
+func updateSelf(app, svc string) error {
+	err := replaceFromStage(app, svc)
 	if err == nil {
 		if err := reopen(app); err != nil {
 			return err
@@ -192,39 +200,41 @@ func alert(text string) {
 
 // runWindow is HyRoute.app: the window of the service.
 func runWindow() {
-	peer, err := connectService()
+	app, relaunch, err := prepareWindowApp(ownApp(), installedApp, version, confirmInstall)
+	if errors.Is(err, errInstallCancelled) {
+		return
+	}
+	if err != nil {
+		alert(err.Error())
+		os.Exit(1)
+	}
+	if relaunch {
+		if err := reopen(app); err != nil {
+			alert(err.Error())
+		}
+		return
+	}
+	peer, err := connectService(app)
 	if err != nil {
 		alert(err.Error())
 		os.Exit(1)
 	}
 	go startMenubar()
-	b := &Bridge{peer: peer}
+	b := &Bridge{peer: peer, app: app}
 	peer.OnCall = b.answer
 	// The service updates this app: it is told where it runs from.
-	if app := ownApp(); app != "" {
+	if app != "" {
 		peer.Notify("client.app", app)
 	}
 	peer.OnEvent = func(name string, args []json.RawMessage) {
 		if name == "service.updated" {
-			// The new version opens once the service is back. When the
-			// service could not replace the app (staged: its copy), the
-			// app replaces itself: macOS lets an app change its own bundle.
-			var app, staged string
+			// Only reopen the installed copy this window registered.
+			var target string
 			if len(args) > 0 {
-				json.Unmarshal(args[0], &app)
-			}
-			if len(args) > 1 {
-				json.Unmarshal(args[1], &staged)
+				json.Unmarshal(args[0], &target)
 			}
 			b.closing.Store(true)
-			if app != "" && staged != "" {
-				if err := replaceBundle(staged, app); err != nil {
-					m, _ := update.VerifyApp(filepath.Dir(staged))
-					alert(appNotUpdated(m.Version, err).Error())
-					app = ""
-				}
-			}
-			if app != "" {
+			if app != "" && app == target {
 				if err := reopen(app); err != nil {
 					alert(err.Error())
 				}
@@ -314,6 +324,18 @@ func (b *Bridge) answer(method string, args []json.RawMessage) (any, error) {
 		return json.Unmarshal(args[i], v)
 	}
 	switch method {
+	case "app.replace":
+		var target, ver string
+		if err := arg(0, &target); err != nil {
+			return nil, err
+		}
+		if err := arg(1, &ver); err != nil {
+			return nil, err
+		}
+		if target == "" || target != b.app || release.Compare(ver, version) <= 0 {
+			return nil, errors.New("окно или версия HyRoute изменились, повторите обновление")
+		}
+		return nil, replaceFromStage(b.app, ver)
 	case "show":
 		runtime.WindowShow(ctx)
 		return nil, nil

@@ -46,6 +46,10 @@ done
 export HYSTERIA_DISABLE_UPDATE_CHECK=1
 "$res/hysteria" version
 
+# Install from a non-writable launch directory, then update the installed copy.
+HYROUTE_TEST_MAC_APP="$app" go test ./cmd/hyroute \
+    -run '^TestPackagedAppInstall$' -count=1 -timeout=120s -v
+
 # Exercise the packaged core with the supervisor from this checkout.
 HYROUTE_TEST_HYSTERIA="$res/hysteria" go test ./internal/hysteria \
     -run '^TestBundledGecko$' -count=1 -timeout=120s -v

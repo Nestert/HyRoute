@@ -171,6 +171,13 @@ func (g *GUI) applyAppUpdate() error {
 	if err != nil {
 		return err
 	}
+	target, err := g.win.updateTarget()
+	if err != nil {
+		return err
+	}
+	if installed, err := installedVersion(target); err != nil || installed == "" || release.Compare(installed, ver) > 0 {
+		return errors.New("приложение на диске изменилось. Откройте HyRoute из «Программ» и проверьте обновления заново")
+	}
 	bundle := filepath.Join(dir, update.AppBundle)
 	// A copy everyone can read: the window replaces its app from it when
 	// the service cannot, and an older app opened later updates itself.
@@ -179,20 +186,20 @@ func (g *GUI) applyAppUpdate() error {
 	if err := stageAppCopy(bundle); err != nil {
 		return fmt.Errorf("не удалось подготовить копию HyRoute.app: %w", err)
 	}
-	staged := filepath.Join(appStageDir, update.AppBundle)
+	// Do not change the service or disconnect until the window's bundle
+	// is in place. In particular, a read-only mount cannot be repaired
+	// by trying the same write as root.
+	if err := replaceBundle(bundle, target); err != nil {
+		// From macOS 13 only the app itself may change its bundle
+		// («Управление приложениями»), not the service, root as it is.
+		g.ctl.Log.Info("requesting HyRoute.app replacement by the window", "err", err)
+		if _, err := g.win.call("app.replace", target, ver); err != nil {
+			return fmt.Errorf("не удалось заменить HyRoute.app. Служба не изменена: %w", err)
+		}
+	}
 	exe := filepath.Join(bundle, "Contents", "MacOS", "HyRoute")
 	if err := installFiles(exe, filepath.Join(bundle, "Contents", "Resources")); err != nil {
 		return fmt.Errorf("файлы службы не обновлены: %w", err)
-	}
-	target := g.win.appPath()
-	if target != "" {
-		// From macOS 13 only the app itself may change its bundle
-		// («Управление приложениями»), not the service, root as it is.
-		if err := replaceBundle(bundle, target); err != nil {
-			g.ctl.Log.Info("HyRoute.app not replaced by the service: the window replaces it", "app", target, "err", err)
-		} else {
-			staged = "" // done
-		}
 	}
 	g.ctl.StopNetModes()
 	g.ctl.BeginExit() // no connect from here to the exit
@@ -202,7 +209,7 @@ func (g *GUI) applyAppUpdate() error {
 	g.ctl.Log.Info("installing update: the service restarts with the new version", "to", ver)
 	g.ctl.HoldKillSwitch()
 	g.ctl.Disconnect()
-	g.win.notify("service.updated", target, staged)
+	g.win.notify("service.updated", target)
 	go func() {
 		time.Sleep(500 * time.Millisecond)
 		g.quit() // launchd starts the new service (KeepAlive)
@@ -241,11 +248,17 @@ func dropStaleAppCopy() {
 // target (a HyRoute.app the window ran from): copied beside it first, then
 // swapped, the old one removed.
 func replaceBundle(src, target string) error {
+	return copyBundle(src, target, true)
+}
+
+func copyBundle(src, target string, replace bool) error {
 	if filepath.Base(target) != update.AppBundle || !filepath.IsAbs(target) {
 		return errors.New("не HyRoute.app")
 	}
-	if fi, err := os.Lstat(target); err != nil || !fi.IsDir() {
-		return errors.New("HyRoute.app не найден")
+	if replace {
+		if fi, err := os.Lstat(target); err != nil || !fi.IsDir() {
+			return errors.New("HyRoute.app не найден")
+		}
 	}
 	// Keep the old bundle reachable even if the copy or swap fails.
 	// Fixed .new/.old names may already belong to the user.
@@ -257,6 +270,10 @@ func replaceBundle(src, target string) error {
 	tmp := filepath.Join(dir, update.AppBundle)
 	if out, err := exec.Command("/usr/bin/ditto", src, tmp).CombinedOutput(); err != nil {
 		return fmt.Errorf("ditto: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	if !replace {
+		// Never overwrite a destination created while copying.
+		return unix.RenamexNp(tmp, target, unix.RENAME_EXCL)
 	}
 	// The app stays its user's, as the user put it there.
 	if fi, err := os.Stat(target); err == nil {

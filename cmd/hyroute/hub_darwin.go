@@ -41,10 +41,9 @@ type winHost struct {
 	// menubar: the peers that are the menu bar icon (they asked
 	// "client.menubar"): events go to them, dialogs never.
 	menubar map[*uirpc.Peer]bool
-	// app is the HyRoute.app the newest window runs from (client.app):
-	// an update replaces it.
-	app string
-	ln  net.Listener
+	// A closed window must never leave a stale update destination.
+	apps map[*uirpc.Peer]string
+	ln   net.Listener
 	// users: each window's account; dialogs: the account of the window
 	// that picked each path in a dialog, until the path is used
 	// (dialogUser). Files the user picks are written and read with that
@@ -144,10 +143,13 @@ func (h *winHost) serve(c *net.UnixConn) {
 	p.OnCall = h.answer
 	p.OnEvent = func(name string, args []json.RawMessage) {
 		if name == "client.app" && len(args) == 1 {
-			var p string
-			if json.Unmarshal(args[0], &p) == nil && userApp(p, user) {
+			var path string
+			if json.Unmarshal(args[0], &path) == nil {
 				h.mu.Lock()
-				h.app = p
+				if h.apps == nil {
+					h.apps = make(map[*uirpc.Peer]string)
+				}
+				h.apps[p] = path
 				h.mu.Unlock()
 			}
 			return
@@ -177,6 +179,7 @@ func (h *winHost) serve(c *net.UnixConn) {
 		}
 	}
 	delete(h.menubar, p)
+	delete(h.apps, p)
 	delete(h.users, p)
 	h.mu.Unlock()
 }
@@ -204,11 +207,19 @@ func (h *winHost) current() *uirpc.Peer {
 
 func (h *winHost) isOpen() bool { return h.current() != nil }
 
-// appPath is the HyRoute.app to update ("" when no window said).
-func (h *winHost) appPath() string {
+// updateTarget rechecks the live window's path before any install step.
+func (h *winHost) updateTarget() (string, error) {
+	p := h.current()
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.app
+	path, user := h.apps[p], h.users[p]
+	h.mu.Unlock()
+	if !user.ok || !userApp(path, user) {
+		return "", errors.New("откройте HyRoute.app из «Программ» и повторите обновление")
+	}
+	if needsInstallation(path) {
+		return "", errTemporaryApp
+	}
+	return path, nil
 }
 
 func (h *winHost) call(method string, args ...any) (json.RawMessage, error) {
