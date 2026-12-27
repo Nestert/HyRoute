@@ -140,7 +140,9 @@ func (h *winHost) serve(c *net.UnixConn) {
 		return
 	}
 	p := uirpc.New(c, c)
-	p.OnCall = h.answer
+	p.OnCall = func(method string, args []json.RawMessage) (any, error) {
+		return h.answer(p, method, args)
+	}
 	p.OnEvent = func(name string, args []json.RawMessage) {
 		if name == "client.app" && len(args) == 1 {
 			var path string
@@ -185,7 +187,15 @@ func (h *winHost) serve(c *net.UnixConn) {
 }
 
 // answer serves a window's call: a method of GUI.
-func (h *winHost) answer(method string, args []json.RawMessage) (any, error) {
+func (h *winHost) answer(p *uirpc.Peer, method string, args []json.RawMessage) (any, error) {
+	if method == "ApplyAppUpdate" {
+		if len(args) != 0 {
+			return nil, fmt.Errorf("%s: %d аргументов вместо 0", method, len(args))
+		}
+		// Another window or the menu bar can connect while the package
+		// is verified. Only the requesting window may replace its copy.
+		return nil, h.g.installFromWindow(p)
+	}
 	if strings.HasPrefix(method, "window.") {
 		// The window's own calls: its × closes it (the service stays).
 		return "close", nil
@@ -208,12 +218,11 @@ func (h *winHost) current() *uirpc.Peer {
 func (h *winHost) isOpen() bool { return h.current() != nil }
 
 // updateTarget rechecks the live window's path before any install step.
-func (h *winHost) updateTarget() (string, error) {
-	p := h.current()
+func (h *winHost) updateTarget(p *uirpc.Peer) (string, error) {
 	h.mu.Lock()
-	path, user := h.apps[p], h.users[p]
+	path, user, bar := h.apps[p], h.users[p], h.menubar[p]
 	h.mu.Unlock()
-	if !user.ok || !userApp(path, user) {
+	if p == nil || bar || !user.ok || !userApp(path, user) {
 		return "", errors.New("откройте HyRoute.app из «Программ» и повторите обновление")
 	}
 	if needsInstallation(path) {
@@ -223,7 +232,10 @@ func (h *winHost) updateTarget() (string, error) {
 }
 
 func (h *winHost) call(method string, args ...any) (json.RawMessage, error) {
-	p := h.current()
+	return callWindow(h.current(), method, args...)
+}
+
+func callWindow(p *uirpc.Peer, method string, args ...any) (json.RawMessage, error) {
 	if p == nil {
 		return nil, errNoWindow
 	}
