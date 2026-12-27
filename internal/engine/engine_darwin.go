@@ -77,6 +77,7 @@ type Engine struct {
 	retryScope4, retryScope6 bool
 	dnsCapture               bool
 	dnsRoutes                []netip.Addr
+	dnsDeletePending         []netip.Addr // verify ownership before retrying a failed removal
 
 	bound4, bound6 atomic.Int32 // physical interface indexes for IP_BOUND_IF
 
@@ -415,10 +416,22 @@ func (e *Engine) SetDNSCapture(on bool) error {
 func (e *Engine) syncDNSRoutesLocked(run func(string, ...string) error) {
 	e.reconcileDNSRoutesLocked(func(op string, a netip.Addr) error {
 		return run("/sbin/route", "-q", "-n", op, famFlag(a), "-host", a.String(), "-interface", e.dev.name)
-	})
+	}, e.dev.hostRoutes)
 }
 
-func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error) {
+func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error, read func() (map[netip.Addr]bool, error)) {
+	if len(e.dnsDeletePending) != 0 {
+		// A failed delete may mean the route is already gone. Only
+		// reconsider exact host routes still pointing to our own utun.
+		if hosts, err := read(); err == nil {
+			for _, a := range e.dnsDeletePending {
+				if hosts[a] {
+					e.dnsRoutes = append(e.dnsRoutes, a)
+				}
+			}
+			e.dnsDeletePending = nil
+		}
+	}
 	var want []netip.Addr
 	if e.dnsCapture {
 		if info := e.SysDNS.Get(); info != nil {
@@ -440,11 +453,17 @@ func (e *Engine) reconcileDNSRoutesLocked(change func(string, netip.Addr) error)
 	// next tick without dropping capture of the other resolvers.
 	for _, a := range e.dnsRoutes {
 		if !slices.Contains(want, a) {
-			change("delete", a)
+			if err := change("delete", a); err != nil {
+				e.log.Debug("DNS server route not removed", "err", err)
+				e.dnsDeletePending = append(e.dnsDeletePending, a)
+			}
 		}
 	}
 	var installed []netip.Addr
 	for _, a := range want {
+		if slices.Contains(e.dnsDeletePending, a) {
+			continue // wait for a successful read before trying the address again
+		}
 		if !slices.Contains(e.dnsRoutes, a) {
 			if err := change("add", a); err != nil {
 				e.log.Warn("DNS server route not added", "err", err)
@@ -666,7 +685,7 @@ func (e *Engine) watchNetwork() {
 		e.SysDNS.networkChanged()
 	}
 	e.addRoutes6Locked(run) // after the servers' routes, as at the start
-	if e.dnsCapture {
+	if e.dnsCapture || len(e.dnsDeletePending) != 0 {
 		e.syncDNSRoutesLocked(run)
 	}
 }
@@ -709,6 +728,7 @@ func (e *Engine) teardown() {
 		}
 	}
 	e.dnsRoutes = nil
+	e.dnsDeletePending = nil // remaining interface routes go away with the device
 	e.netMu.Unlock()
 	e.fwd.close()
 	e.icmp.close()

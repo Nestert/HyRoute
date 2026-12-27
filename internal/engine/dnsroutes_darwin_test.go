@@ -31,7 +31,7 @@ func TestDNSRoutesKeepWorkingServer(t *testing.T) {
 				return errors.New("route not ready")
 			}
 			return nil
-		})
+		}, nil)
 		if !slices.Equal(calls, want) {
 			t.Errorf("route changes %v, want %v", calls, want)
 		}
