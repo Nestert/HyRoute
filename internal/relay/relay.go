@@ -863,5 +863,11 @@ func (s *Server) serveDNS(parent context.Context, c net.Conn, e *nat.Entry, res 
 		return up, nil
 	}
 	s.ServeDNS(parent, e, c, pass)
+	// Abort and AbortWhere wake the handler before resetting the socket.
+	// If we finish first, preserve the reset instead of sending a FIN.
+	if parent.Err() != nil {
+		Reset(c)
+		return
+	}
 	c.Close()
 }

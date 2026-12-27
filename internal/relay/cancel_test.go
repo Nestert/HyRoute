@@ -16,6 +16,35 @@ import (
 
 type pendingTunnel struct{ started chan context.Context }
 
+// Model the DNS handler returning as soon as cancellation wakes it, before
+// AbortWhere reaches the socket. A normal Close here would send FIN first.
+type dnsCloseRecorder struct {
+	net.Conn
+	linger int
+	closed bool
+}
+
+func (c *dnsCloseRecorder) SetLinger(n int) error { c.linger = n; return nil }
+func (c *dnsCloseRecorder) Close() error          { c.closed = true; return nil }
+
+func TestDNSCloseOnCancellation(t *testing.T) {
+	for _, abort := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		s := &Server{}
+		s.ServeDNS = func(context.Context, *nat.Entry, net.Conn, func(context.Context, rules.Result) (net.Conn, error)) {
+			if abort {
+				cancel()
+			}
+		}
+		c := &dnsCloseRecorder{linger: -1}
+		s.serveDNS(ctx, c, &nat.Entry{}, &Result{})
+		cancel()
+		if !c.closed || (c.linger == 0) != abort {
+			t.Fatalf("abort=%v: closed=%v linger=%d", abort, c.closed, c.linger)
+		}
+	}
+}
+
 func (*pendingTunnel) Available() bool { return true }
 func (p *pendingTunnel) Dial(ctx context.Context, _ socks5.Addr) (net.Conn, error) {
 	p.started <- ctx
