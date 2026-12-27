@@ -228,13 +228,20 @@ func externalIP(ep *tunnels.Endpoint) (string, error) {
 			last = err
 			continue
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		// A prefix cut off by a failed read or by the size limit can
+		// itself parse as an IP. Only trust the complete response.
+		const limit = 256
+		b, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			last = fmt.Errorf("%s ответил %s", u, resp.Status)
+			continue
+		}
 		ip := strings.TrimSpace(string(b))
-		if _, err := netip.ParseAddr(ip); resp.StatusCode == 200 && err == nil {
+		if _, err := netip.ParseAddr(ip); readErr == nil && len(b) <= limit && err == nil {
 			return ip, nil
 		}
-		last = fmt.Errorf("%s ответил %s", u, resp.Status)
+		last = fmt.Errorf("%s не вернул корректный IP-адрес", u)
 	}
 	return "", fmt.Errorf("HTTPS через туннель не прошёл: %v", last)
 }
@@ -258,10 +265,19 @@ func udpProbe(ep *tunnels.Endpoint) error {
 	go func() {
 		buf := make([]byte, 2048)
 		for {
-			n, _, err := a.ReadFrom(buf)
+			n, from, err := a.ReadFrom(buf)
 			if err != nil {
 				done <- err
 				return
+			}
+			// The relay can deliver datagrams from several peers. Check
+			// the endpoint as well as the DNS transaction and question.
+			ip := from.IP
+			if from.Host != "" {
+				ip, _ = netip.ParseAddr(from.Host)
+			}
+			if from.Port != dst.Port || ip.Unmap() != dst.IP.Unmap() {
+				continue
 			}
 			if match, replyErr := checkDNSReply(buf[:n], id, msg.Questions[0]); match {
 				done <- replyErr
