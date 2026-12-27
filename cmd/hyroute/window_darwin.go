@@ -58,9 +58,8 @@ func (b *Bridge) context() context.Context {
 
 // connectService connects to the service, installing it first (the
 // administrator's password) when it is missing or of another version.
-func connectService(app string) (*uirpc.Peer, error) {
+func connectService(app string) (*Bridge, error) {
 	c, err := net.Dial("unix", sockPath)
-	installed := false
 	if err != nil {
 		if _, ierr := os.Stat(servicePlist); ierr == nil {
 			// Installed but not answering yet: just started, or restarting
@@ -70,21 +69,73 @@ func connectService(app string) (*uirpc.Peer, error) {
 		}
 	}
 	if err != nil {
+		c = nil
+	}
+	return windowSession(app, c, func() (net.Conn, error) {
 		if err := asAdmin("--install-service"); err != nil {
 			return nil, err
 		}
-		installed = true
-		if c, err = waitService(); err != nil {
+		return waitService()
+	}, updateSelf)
+}
+
+// An installer returning successfully does not prove which process
+// answered. Verify the new connection and never prompt twice.
+func windowSession(app string, c net.Conn, install func() (net.Conn, error), update func(string, string) error) (*Bridge, error) {
+	installed := false
+	for {
+		if c == nil {
+			var err error
+			c, err = install()
+			if err != nil {
+				return nil, err
+			}
+			installed = true
+		}
+		b, v, err := serviceHello(app, c)
+		if err != nil {
+			c.Close()
 			return nil, err
 		}
+		if v == version+" "+build {
+			return b, nil
+		}
+		c.Close()
+		svc, rev, ok := strings.Cut(v, " ")
+		if _, err := release.Parse(svc); err != nil || !ok || strings.TrimSpace(rev) == "" {
+			return nil, errors.New("служба HyRoute не сообщила версию и сборку")
+		}
+		if release.Compare(svc, version) > 0 {
+			// Never replace a newer service with this app's older one.
+			return nil, update(app, svc)
+		}
+		if installed {
+			return nil, fmt.Errorf("после установки версия службы HyRoute (%s) не совпадает с приложением (%s %s). Откройте HyRoute снова", v, version, build)
+		}
+		c = nil
 	}
+}
+
+// Set both handlers before Run starts reading. The service can send
+// status events and calls while the window is still starting up.
+func serviceHello(app string, c net.Conn) (*Bridge, string, error) {
 	p := uirpc.New(c, c)
+	b := &Bridge{app: app, peer: p}
+	p.OnCall = b.answer
+	var accepted atomic.Bool
 	refused := make(chan string, 1)
 	p.OnEvent = func(name string, args []json.RawMessage) {
 		if name == "refused" && len(args) > 0 {
-			var s string
-			json.Unmarshal(args[0], &s)
-			refused <- s
+			var msg string
+			json.Unmarshal(args[0], &msg)
+			select {
+			case refused <- msg:
+			default:
+			}
+			return
+		}
+		if accepted.Load() {
+			b.event(name, args)
 		}
 	}
 	go p.Run()
@@ -93,29 +144,18 @@ func connectService(app string) (*uirpc.Peer, error) {
 	r, err := p.Call(ctx, "ServiceVersion")
 	select {
 	case msg := <-refused:
-		return nil, errors.New(msg)
+		return nil, "", errors.New(msg)
 	default:
 	}
 	if err != nil {
-		return nil, fmt.Errorf("служба HyRoute не отвечает: %w", err)
+		return nil, "", fmt.Errorf("служба HyRoute не отвечает: %w", err)
 	}
 	var v string
-	json.Unmarshal(r, &v)
-	if v != version+" "+build && !installed {
-		c.Close()
-		if svc, _, _ := strings.Cut(v, " "); release.Compare(svc, version) > 0 {
-			// A newer service: this app is older (its update could not
-			// replace it, or an old copy was opened). It updates itself
-			// and never puts its older service in place of the new one.
-			return nil, updateSelf(app, svc)
-		}
-		// Another version: this app's copy replaces it.
-		if err := asAdmin("--install-service"); err != nil {
-			return nil, err
-		}
-		return connectService(app)
+	if err := json.Unmarshal(r, &v); err != nil {
+		return nil, "", fmt.Errorf("не удалось прочитать версию службы HyRoute: %w", err)
 	}
-	return p, nil
+	accepted.Store(v == version+" "+build)
+	return b, v, nil
 }
 
 // ownApp is the HyRoute.app this window runs from.
@@ -214,45 +254,16 @@ func runWindow() {
 		}
 		return
 	}
-	peer, err := connectService(app)
+	b, err := connectService(app)
 	if err != nil {
 		alert(err.Error())
 		os.Exit(1)
 	}
 	go startMenubar()
-	b := &Bridge{peer: peer, app: app}
-	peer.OnCall = b.answer
+	peer := b.peer
 	// The service updates this app: it is told where it runs from.
 	if app != "" {
 		peer.Notify("client.app", app)
-	}
-	peer.OnEvent = func(name string, args []json.RawMessage) {
-		if name == "service.updated" {
-			// Only reopen the installed copy this window registered.
-			var target string
-			if len(args) > 0 {
-				json.Unmarshal(args[0], &target)
-			}
-			b.closing.Store(true)
-			if app != "" && app == target {
-				if err := reopen(app); err != nil {
-					alert(err.Error())
-				}
-			}
-			if ctx := b.context(); ctx != nil {
-				runtime.Quit(ctx)
-			}
-			return
-		}
-		ctx := b.context()
-		if ctx == nil {
-			return
-		}
-		data := make([]any, len(args))
-		for i, a := range args {
-			json.Unmarshal(a, &data[i])
-		}
-		runtime.EventsEmit(ctx, name, data...)
 	}
 	go func() {
 		<-peer.Done()
@@ -278,6 +289,10 @@ func runWindow() {
 		LogLevel:         logger.ERROR,
 		OnStartup: func(ctx context.Context) {
 			b.ctx.Store(&ctx)
+			// An update may have arrived before Wails created the window.
+			if b.closing.Load() {
+				runtime.Quit(ctx)
+			}
 		},
 		OnDomReady: func(ctx context.Context) {
 			peer.Notify("window.ready")
@@ -308,6 +323,35 @@ func runWindow() {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+func (b *Bridge) event(name string, args []json.RawMessage) {
+	if name == "service.updated" {
+		// Only reopen the installed copy this window registered.
+		var target string
+		if len(args) > 0 {
+			json.Unmarshal(args[0], &target)
+		}
+		b.closing.Store(true)
+		if b.app != "" && b.app == target {
+			if err := reopen(b.app); err != nil {
+				alert(err.Error())
+			}
+		}
+		if ctx := b.context(); ctx != nil {
+			runtime.Quit(ctx)
+		}
+		return
+	}
+	ctx := b.context()
+	if ctx == nil {
+		return
+	}
+	data := make([]any, len(args))
+	for i, a := range args {
+		json.Unmarshal(a, &data[i])
+	}
+	runtime.EventsEmit(ctx, name, data...)
 }
 
 // answer serves the service's calls: what needs the window or the user's
