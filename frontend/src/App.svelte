@@ -68,6 +68,7 @@
   const page = $derived(shown.some((p) => p.id === stay) ? stay : 'home');
   let setup = $state(false);
   let actionError = $state('');
+  let statusError = $state('');
   let updates = $state<Updates | null>(null);
   let notice = $state('');
   let showUpdate = $state(false);
@@ -85,8 +86,9 @@
       ui.status = await api.Status();
       noteSettingsRev(ui.status.settingsRev);
       pruneSubAcks(ui.status); // subinfo: only after a successful poll
+      statusError = '';
     } catch (e) {
-      actionError = errText(e);
+      statusError = errText(e);
     }
   }
 
@@ -314,6 +316,9 @@
     <div class="banners">
       {#if actionError}
         <div class="note error row"><span class="grow">{hide(actionError)}</span><button class="icon" onclick={() => (actionError = '')}><Icon name="x" size={16} /></button></div>
+      {/if}
+      {#if statusError}
+        <div class="note error row"><span class="grow">{hide(statusError)}</span><button class="icon" onclick={() => (statusError = '')}><Icon name="x" size={16} /></button></div>
       {/if}
       {#if notice}
         <div class="note ok row"><span class="grow">{notice}</span><button class="icon" onclick={() => (notice = '')}><Icon name="x" size={16} /></button></div>
