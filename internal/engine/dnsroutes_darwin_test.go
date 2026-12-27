@@ -50,3 +50,27 @@ func TestDNSRoutesKeepWorkingServer(t *testing.T) {
 	sync("delete fd00::1")
 	sync()
 }
+
+// The first packet can arrive before the first network maintenance tick.
+// Install local DNS host routes for both ready families during Start.
+func TestDNSRoutesAtStart(t *testing.T) {
+	v4, v6 := netip.MustParseAddr("192.168.1.1"), netip.MustParseAddr("fd00::1")
+	e := &Engine{Core: &Core{}, log: slog.New(slog.DiscardHandler), dnsCapture: true,
+		dev: &tunDevice{name: "utunTest", v6: true}, def6: defaultRoute{Index: 1, Name: "en0"}}
+	e.SysDNS = NewSysDNSView(func() (sysdns.Info, error) {
+		return sysdns.Info{All: map[netip.Addr]bool{v4: true, v6: true}}, nil
+	}, nil)
+	e.SysDNS.Refresh()
+	var hosts []string
+	if err := e.routeAllLocked(func(_ string, args ...string) error {
+		if i := slices.Index(args, "-host"); i >= 0 && args[2] == "add" {
+			hosts = append(hosts, args[i+1])
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(hosts, []string{v4.String(), v6.String()}) {
+		t.Fatalf("DNS routes at start: %v", hosts)
+	}
+}

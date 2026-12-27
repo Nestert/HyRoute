@@ -179,7 +179,7 @@ func (e *Engine) Start() error {
 	if e.def4.Index == 0 && e.def6.Index == 0 {
 		e.log.Warn("no default route: direct connections fail until the network is up")
 	}
-	err := e.routeAllLocked()
+	err := e.routeAllLocked(run)
 	e.netMu.Unlock()
 	if err != nil {
 		e.Stop()
@@ -194,12 +194,9 @@ func (e *Engine) Start() error {
 
 // routeAllLocked adds the routes that send the internet into the device,
 // after the server routes (already known servers keep reaching Hysteria).
-func (e *Engine) routeAllLocked() error {
+func (e *Engine) routeAllLocked(run func(string, ...string) error) error {
 	e.syncScopedLocked(true, run)
 	e.syncHostRoutesLocked(true, run)
-	if e.dnsCapture {
-		e.syncDNSRoutesLocked()
-	}
 	name := e.dev.name
 	for _, n := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 		if err := run("/sbin/route", "-q", "-n", "add", "-inet", n, "-interface", name); err != nil {
@@ -207,6 +204,11 @@ func (e *Engine) routeAllLocked() error {
 		}
 	}
 	e.addRoutes6Locked(run)
+	// As on a network change, select local DNS host routes only once
+	// we know whether IPv6 is ready.
+	if e.dnsCapture {
+		e.syncDNSRoutesLocked(run)
+	}
 	return nil
 }
 
@@ -405,12 +407,12 @@ func (e *Engine) SetDNSCapture(on bool) error {
 	defer e.netMu.Unlock()
 	e.dnsCapture = on
 	if e.running.Load() && !e.failed.Load() {
-		e.syncDNSRoutesLocked()
+		e.syncDNSRoutesLocked(run)
 	}
 	return nil
 }
 
-func (e *Engine) syncDNSRoutesLocked() {
+func (e *Engine) syncDNSRoutesLocked(run func(string, ...string) error) {
 	e.reconcileDNSRoutesLocked(func(op string, a netip.Addr) error {
 		return run("/sbin/route", "-q", "-n", op, famFlag(a), "-host", a.String(), "-interface", e.dev.name)
 	})
@@ -661,11 +663,11 @@ func (e *Engine) watchNetwork() {
 	e.syncScopedLocked(changed, run)
 	e.syncHostRoutesLocked(changed, run)
 	if changed {
-		e.SysDNS.Kick()
+		e.SysDNS.networkChanged()
 	}
 	e.addRoutes6Locked(run) // after the servers' routes, as at the start
 	if e.dnsCapture {
-		e.syncDNSRoutesLocked()
+		e.syncDNSRoutesLocked(run)
 	}
 }
 
