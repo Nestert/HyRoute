@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/bits"
@@ -16,12 +17,44 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/lardan099/hyroute/internal/socks5"
 )
+
+// On macOS a dual-stack UDP socket opened by the bundled core can get
+// the port of an existing IPv4 loopback listener. The port relay then
+// cannot identify the client socket unambiguously. Reserve both families
+// for the lifetime of the fixture, including server startup.
+func geckoListener(t *testing.T) *net.UDPConn {
+	t.Helper()
+	for range 16 {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "darwin" {
+			port := c.LocalAddr().(*net.UDPAddr).Port
+			guard, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: port})
+			if err != nil {
+				_ = c.Close()
+				if errors.Is(err, syscall.EADDRINUSE) {
+					continue
+				}
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = guard.Close() })
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	t.Fatal("could not reserve a loopback port in both address families")
+	return nil
+}
 
 // Opt in with an absolute path to the distribution's Hysteria binary.
 // The server, port forwarders and test destinations all bind to loopback.
@@ -54,17 +87,11 @@ func TestBundledGecko(t *testing.T) {
 	}
 	crt := write("local.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}))
 	priv := write("local.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
-	listen := func(t *testing.T) *net.UDPConn {
-		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		return c
-	}
-	tmp := listen(t)
+	tmp := geckoListener(t)
 	server := tmp.LocalAddr().(*net.UDPAddr).AddrPort()
 	tmp.Close()
+	// The SOCKS destinations are IPv4 loopback. Bind the server's outbound
+	// there too so its UDP replies cannot hit a separate IPv4 relay socket.
 	cfg := write("server.yaml", []byte(fmt.Sprintf(`listen: %s
 tls:
   cert: '%s'
@@ -76,9 +103,14 @@ obfs:
   type: gecko
   gecko:
     password: test-mask
+outbounds:
+  - name: loopback
+    type: direct
+    direct:
+      bindIPv4: 127.0.0.1
 acl:
   inline:
-    - direct(127.0.0.1)
+    - loopback(127.0.0.1)
     - reject(all)
 `, server, crt, priv)))
 	var log bytes.Buffer
@@ -94,7 +126,7 @@ acl:
 		}
 	}()
 	time.Sleep(300 * time.Millisecond)
-	echo := listen(t)
+	echo := geckoListener(t)
 	go func() {
 		var b [4096]byte
 		for {
@@ -112,7 +144,7 @@ acl:
 			var source atomic.Uint32
 			var changed atomic.Bool
 			// A single upstream socket emulates the server's port redirection.
-			up := listen(t)
+			up := geckoListener(t)
 			type path struct {
 				socket *net.UDPConn
 				client netip.AddrPort
@@ -140,7 +172,7 @@ acl:
 					t.Cleanup(func() { _ = v6.Close() })
 					c = v6
 				} else {
-					c = listen(t)
+					c = geckoListener(t)
 				}
 				port := c.LocalAddr().(*net.UDPAddr).AddrPort().Port()
 				go func() {
