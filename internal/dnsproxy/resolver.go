@@ -204,13 +204,27 @@ func (r *Resolver) Exchange(ctx context.Context, via dnspolicy.Via, profile stri
 		return nil, 0, errNoUpstream
 	}
 	gen := r.gen
-	trial, err := r.gateLocked(ck, r.now())
 	cl := r.clientLocked(ck, *spec, via, profile)
 	r.mu.Unlock()
-	if err != nil {
-		return nil, 0, err
-	}
-	msg, err := cl.flight.do(ctx, flightKey{key, gen}, func() ([]byte, error) {
+
+	return cl.flight.do(ctx, flightKey{key, gen}, func() ([]byte, time.Duration, error) {
+		// A preceding call may have filled the cache or its requester
+		// may have left. Only the new leader may claim a trial.
+		r.mu.Lock()
+		if r.gen != gen || r.clients[ck] != cl {
+			r.mu.Unlock()
+			return nil, 0, errClosed
+		}
+		now := r.now()
+		if msg, age, ok := r.cache.get(key, now); ok {
+			r.mu.Unlock()
+			return msg, age, nil
+		}
+		trial, err := r.gateLocked(ck, now)
+		r.mu.Unlock()
+		if err != nil {
+			return nil, 0, err
+		}
 		msg, err := cl.Exchange(ctx, UpstreamQuery(q))
 		if err == nil {
 			if _, _, rerr := Reply(q, msg, ReplyOpts{Max: maxMessage}); rerr != nil {
@@ -220,19 +234,16 @@ func (r *Resolver) Exchange(ctx context.Context, via dnspolicy.Via, profile stri
 			}
 		}
 		r.report(ctx, gen, cl, ck, via, profile, err, trial)
-		if err == nil {
-			r.mu.Lock()
-			if r.gen == gen && r.clients[ck] == cl {
-				r.cache.put(key, msg, r.now())
-			}
-			r.mu.Unlock()
+		if err != nil {
+			return nil, 0, err
 		}
-		return msg, err
+		r.mu.Lock()
+		if r.gen == gen && r.clients[ck] == cl {
+			r.cache.put(key, msg, r.now())
+		}
+		r.mu.Unlock()
+		return msg, 0, nil
 	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return msg, 0, nil
 }
 
 // clientLocked returns the client of key, created on first use.
