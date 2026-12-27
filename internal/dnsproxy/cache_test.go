@@ -98,7 +98,7 @@ func testFlight(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got[i], _ = f.do(k, func() ([]byte, error) {
+			got[i], _ = f.do(t.Context(), k, func() ([]byte, error) {
 				calls.Add(1)
 				<-release
 				return []byte("answer"), nil
