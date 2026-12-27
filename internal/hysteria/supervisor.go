@@ -799,6 +799,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 		ticker = t.C
 	}
 
+	desired := ips
 	var waitErr error
 	restartReason, restartKind := "", ErrOther
 wait:
@@ -829,38 +830,31 @@ wait:
 			proc.Kill()
 		case <-ticker:
 			newIPs, err := s.resolve(ctx)
-			if err != nil || slices.Equal(newIPs, ips) {
+			if ctx.Err() != nil {
 				continue
 			}
-			union := slices.Concat(newIPs, ips)
-			slices.SortFunc(union, netip.Addr.Compare)
-			union = slices.Compact(union)
-			if !pinned.IsValid() {
-				// Hysteria resolves the host itself, and HyRoute cannot
-				// tell which address seen during this run it connected
-				// to: the exclusion only grows until the process restarts.
-				if len(union) > len(ips) {
-					ips = union
-					if s.SetServerIPs != nil {
-						s.SetServerIPs(ips)
-					}
-					s.setStatus(func(st *Status) { st.ServerIPs = ips })
+			if err == nil {
+				// Without a pin the child resolves the host itself and
+				// may use any address seen during the run. With a pin
+				// only that address must survive a change of DNS pool.
+				keep := desired
+				if pinned.IsValid() {
+					keep = []netip.Addr{pinned}
 				}
+				desired = slices.Concat(newIPs, keep)
+				slices.SortFunc(desired, netip.Addr.Compare)
+				desired = slices.Compact(desired)
+			}
+			if slices.Equal(desired, ips) {
 				continue
 			}
-			// The pinned IP stays excluded while this process uses it. An
-			// answer without it (a DNS pool that hands out a subset, short
-			// TTLs) is no reason to cut every connection: a server that is
-			// really gone Hysteria reports itself (Lost, then a restart),
-			// and the next start pins an address of the new set.
-			if s.SetServerIPs != nil {
-				s.SetServerIPs(union)
+			// A failed filter swap leaves the old exclusions in place.
+			// Retry on the next tick even if the DNS answer is unchanged.
+			if s.SetServerIPs != nil && s.SetServerIPs(desired) != nil {
+				continue
 			}
-			ips = newIPs
-			if !slices.Contains(ips, pinned) {
-				ips = append(slices.Clone(ips), pinned)
-				slices.SortFunc(ips, netip.Addr.Compare)
-			}
+			ips = desired
+			s.setStatus(func(st *Status) { st.ServerIPs = ips })
 		}
 	}
 	s.mu.Lock()
