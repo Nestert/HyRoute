@@ -362,36 +362,39 @@
       {/if}
     </div>
 
-    <div class="page">
-      {#key ui.reloadKey}
-      {#if page === 'home'}
-        {#if !setup}<SharedDNSNotice {go} />{/if}
-        <Home {go} onsetup={() => (setup = true)} />
-      {:else if page === 'rules'}
-        <Rules />
-      {:else if page === 'servers'}
-        <Profiles onchange={refreshProfiles} />
-      {:else if page === 'subs'}
-        <Subscriptions onchange={refreshProfiles} />
-      {:else if page === 'proxies'}
-        <Proxies />
-      {:else if page === 'networks'}
-        <Networks {go} />
-      {:else if page === 'dpi'}
-        <Zapret {go} />
-      {:else if page === 'lists'}
-        <Lists />
-      {:else if page === 'connections'}
-        <Connections {go} />
-      {:else if page === 'stats'}
-        <Stats />
-      {:else if page === 'logs'}
-        <Logs />
-      {:else}
-        <System {updates} onupdates={refreshUpdates} oninstall={() => (showUpdate = true)} {installCore} {coreInstalling} onsetup={() => (setup = true)} />
-      {/if}
-      {/key}
-    </div>
+    <!-- Reset scroll only when moving to a different section. -->
+    {#key page}
+      <div class="page">
+        {#key ui.reloadKey}
+        {#if page === 'home'}
+          {#if !setup}<SharedDNSNotice {go} />{/if}
+          <Home {go} onsetup={() => (setup = true)} />
+        {:else if page === 'rules'}
+          <Rules />
+        {:else if page === 'servers'}
+          <Profiles onchange={refreshProfiles} />
+        {:else if page === 'subs'}
+          <Subscriptions onchange={refreshProfiles} />
+        {:else if page === 'proxies'}
+          <Proxies />
+        {:else if page === 'networks'}
+          <Networks {go} />
+        {:else if page === 'dpi'}
+          <Zapret {go} />
+        {:else if page === 'lists'}
+          <Lists />
+        {:else if page === 'connections'}
+          <Connections {go} />
+        {:else if page === 'stats'}
+          <Stats />
+        {:else if page === 'logs'}
+          <Logs />
+        {:else}
+          <System {updates} onupdates={refreshUpdates} oninstall={() => (showUpdate = true)} {installCore} {coreInstalling} onsetup={() => (setup = true)} />
+        {/if}
+        {/key}
+      </div>
+    {/key}
   </main>
   <Toasts />
 </div>

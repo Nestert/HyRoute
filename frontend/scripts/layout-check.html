@@ -25,6 +25,10 @@
       Groups: { groups: [] }, Profiles: [{ id: 's', name, main: true, server, protocol: 'hysteria2', usedBy: [] }],
       Proxies: [{ id: 'p', name, profile: 's', addresses: ['127.0.0.1:1080'] }],
     };
+    if (step === 'scroll') {
+      const rule = data.Settings.rules[0];
+      data.Settings.rules = Array.from({ length: 16 }, (_, i) => ({ ...rule, name: 'Rule ' + i }));
+    }
     if (step === 'update') {
       data.Updates = new Promise(resolve => {
         window.offerUpdate = () => resolve({
@@ -101,6 +105,19 @@
       failures.push('Wrong parent folder in app picker');
     }
     if (!find('.picker .top')?.textContent.includes('macOS')) failures.push('Wrong platform in app picker');
+    // Both pages must actually scroll, otherwise the browser may clamp
+    // the old position to zero even if the panel is being reused.
+    frame.height = 522;
+    await load('scroll');
+    const scrolled = frame.contentDocument;
+    const panelHere = () => scrolled.querySelector('main .page');
+    panelHere().scrollTop = panelHere().scrollHeight;
+    if (!panelHere().scrollTop) failures.push('Expected a scrollable home page');
+    scrolled.querySelectorAll('nav .nav')[1].click();
+    await wait();
+    if (panelHere().scrollHeight <= panelHere().clientHeight) failures.push('Expected a scrollable rules page');
+    if (panelHere().scrollTop) failures.push('Rules opened with the scroll position of Home');
+    frame.height = 560;
     await load('server');
     const setup = frame.contentDocument.querySelector('.setup');
     if (setup.querySelector('textarea').clientHeight < 50) failures.push('Collapsed setup input');
