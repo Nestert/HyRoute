@@ -2,6 +2,7 @@
   // Offered HyRoute update: versions, changelog, "Обновить / Позже".
   import { onDestroy } from 'svelte';
   import { api, errText, fmtBytes, type Updates } from '../api';
+  import { ui } from '../state.svelte';
 
   let { updates, onclose, onchange }: { updates: Updates; onclose: () => void; onchange: () => void } = $props();
 
@@ -43,6 +44,7 @@
   }
 
   async function start() {
+    if (closed || busy || applying || updates.appStage === 'downloading') return;
     busy = true;
     error = '';
     try {
@@ -62,10 +64,15 @@
   }
 
   async function later() {
-    try {
-      await api.SkipAppVersion(updates.app!.version);
-    } catch {}
+    if (closed || busy || applying || !updates.app) return;
+    const version = updates.app.version;
+    // Dismiss immediately. A slow preference write must neither leave the
+    // installer active nor close the next offer when it finally finishes.
+    closed = true;
     onclose();
+    try {
+      await api.SkipAppVersion(version);
+    } catch {}
   }
 </script>
 
@@ -83,7 +90,11 @@
       <p class="muted">Установка: HyRoute отключит маршрутизацию, закроется и запустится заново.</p>
     {:else}
       <p class="muted small">
-        Перед установкой HyRoute снимет фильтры и остановит Hysteria. Если новая версия не запустится, вернётся текущая.
+        {#if ui.mac}
+          HyRoute заменит приложение и перезапустит службу. На время обновления соединение прервётся.
+        {:else}
+          Перед установкой HyRoute снимет фильтры и остановит Hysteria. Если новая версия не запустится, вернётся текущая.
+        {/if}
       </p>
     {/if}
     {#if error}

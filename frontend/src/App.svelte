@@ -411,7 +411,9 @@
 {#if setup}
   <Setup {go} onclose={() => (setup = false)} />
 {:else if showUpdate && updates?.app}
-  <UpdateDialog {updates} onclose={() => (showUpdate = false)} onchange={refreshUpdates} />
+  {#key updates.app.version}
+    <UpdateDialog {updates} onclose={() => (showUpdate = false)} onchange={refreshUpdates} />
+  {/key}
 {/if}
 
 <style>

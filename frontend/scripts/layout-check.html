@@ -35,11 +35,15 @@
           current: '1.0.0', app: { version: '1.1.0', size: 30000000, notes: (name + '\n').repeat(40) },
         });
       });
-      data.SkipAppVersion = null;
+      data.SkipAppVersion = new Promise(resolve => { window.finishSkip = () => resolve(null); });
+      data.DownloadAppUpdate = null;
+      data.ApplyAppUpdate = null;
+      window.updateCalls = [];
     }
     window.go = { main: { Bridge: {
       Mode: async () => 'normal',
       Call: async (method) => {
+        if (method === 'DownloadAppUpdate' || method === 'ApplyAppUpdate') window.updateCalls.push(method);
         if (!(method in data)) throw Error('Unavailable in layout fixture: ' + method);
         return structuredClone(await data[method]);
       },
@@ -163,7 +167,15 @@
     if (offer.querySelector('.end').getBoundingClientRect().bottom > offer.getBoundingClientRect().bottom) {
       failures.push('Update actions clipped');
     }
+    if (offer.textContent.includes('вернётся текущая')) failures.push('Windows rollback promised on macOS');
     offer.querySelector('.end button').click();
+    await wait();
+    // Saving a postponed version may hang. A second click must not start
+    // the installation after the user chose to postpone it.
+    win.document.querySelector('.dialog .end button.primary')?.click();
+    await wait();
+    if (win.updateCalls.length) failures.push('Update started after postponing: ' + win.updateCalls);
+    win.finishSkip();
     await wait();
     if (win.document.activeElement !== power) failures.push('Focus not restored after postponing the update');
   } catch (error) {
