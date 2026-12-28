@@ -257,7 +257,7 @@
 
   function tunnelTone(t: TunnelStatus): string {
     if (t.state === 'connected') return 'ok';
-    if (t.state === 'connecting' && t.restarts === 0 && t.rejected === 0) return 'wait';
+    if (t.state === 'connecting' && t.restarts === 0) return 'wait';
     return 'bad';
   }
 
@@ -487,7 +487,7 @@
                 <div class="row"><b class="ellipsis" title={name}>{name}</b> <span class="muted small">{tunnelText[t.state] ?? t.state}</span></div>
                 {#if t.message && t.state !== 'connected'}<div class="small bad-text">{hide(t.message)}</div>{/if}
               </div>
-              {#if t.rejected}<span class="badge" title="Соединений отклонено, пока сервер был недоступен">отклонено {t.rejected}</span>{/if}
+              {#if t.rejected}<span class="badge" title="Соединений отклонено, пока туннель не был готов">отклонено {t.rejected}</span>{/if}
               <span class="small muted mono">↑ {fmtBytes(t.sent)} ↓ {fmtBytes(t.recv)}</span>
             </div>
           {/each}

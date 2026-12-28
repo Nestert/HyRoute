@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute connecting-status check</title>
+<!-- Serve frontend/ over localhost after npm run build. No HyRoute service. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="1100" height="800"></iframe>
+<script type="module">
+  function fixture(option) {
+    const store = new Map();
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    const data = {
+      Platform: 'macos', StartupNotice: '', Updates: {}, System: { protectedLocation: true },
+      Status: { state: 'disconnected', tunnels: [], warnings: [], settingsRev: 1 },
+      Settings: { defaultAction: 'direct', rules: [], rev: 1 },
+      Groups: { groups: [] }, Profiles: [], Proxies: [], RunningApps: [],
+    };
+    window.runtime = { EventsOn: () => () => {} };
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, args) => {
+        const value = data[method];
+        if (typeof value === 'function') return value(...args);
+        if (value === undefined) throw Error('Unexpected call: ' + method);
+        return structuredClone(value);
+      },
+    } } };
+    store.set('hyroute.expert', '1');
+    store.set('hyroute.setup.done', '1');
+    data.Profiles = [{ id: 'a', name: 'A', main: true, usedBy: [] }];
+    const t = { id: 'a', name: 'A', state: 'connecting', restarts: 0, rejected: 2, sent: 0, recv: 0 };
+    Object.assign(data.Status, {
+      state: 'connecting', message: 'Подключение продолжается. Отклонено соединений: 2', tunnels: [t],
+    });
+    window.runtime.EventsOn = (name, cb) => {
+      if (name === 'status') window.refresh = cb;
+      return () => {};
+    };
+    window.change = (state, restarts, message) => {
+      Object.assign(t, { state, restarts });
+      data.Status.state = state === 'connected' ? 'connected' : 'tunnel-down';
+      data.Status.message = message;
+      window.refresh();
+    };
+  }
+
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+  let checks = 0;
+  function check(ok, label) {
+    if (!ok) throw Error(label);
+    checks++;
+  }
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    async function load(option = null) {
+      const ready = new Promise(resolve => frame.onload = resolve);
+      frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+        .replace('<head>', '<head><script>(' + fixture.toString() + ')(' + JSON.stringify(option) + ')<\/script>');
+      await ready;
+      await wait();
+      return frame.contentDocument;
+    }
+    const doc = await load();
+    const title = () => doc.querySelector('.hero h1').textContent;
+    const dot = tone => doc.querySelector('.tunnel .dot.' + tone);
+    check(title() === 'Подключение к серверу…', 'First attempt');
+    check(dot('wait'), 'Early rejection must not mark the tunnel as failed');
+    check(doc.querySelector('.hero').textContent.includes('Отклонено соединений: 2'), 'Rejections hidden');
+    check(doc.querySelector('.tunnel .badge').textContent.includes('2'), 'Missing count');
+    frame.contentWindow.change('connected', 0, '');
+    await wait();
+    check(title() === 'Подключено' && dot('ok'), 'Ready');
+    check(!doc.querySelector('.hero').textContent.includes('Отклонено'), 'Stale message');
+    for (const state of ['failed', 'connecting']) {
+      frame.contentWindow.change(state, 1, 'A недоступен');
+      await wait();
+      check(title() === 'Сервер недоступен' && dot('bad'), 'Failure or restart hidden');
+    }
+    result.textContent = 'PASS: ' + checks + ' connecting-status checks';
+  } catch (e) {
+    result.textContent = 'FAIL: ' + e;
+  }
+</script>
