@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -93,33 +95,47 @@ func TestDownloadVerifies(t *testing.T) {
 	}
 }
 
+// A real loopback socket can stall on a busy runner even if the server
+// flushes regularly. Keep the reads and the stall timer on the same clock.
+type steadyTransport string
+
+func (body steadyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r, w := io.Pipe()
+	go func() {
+		defer w.Close()
+		for i := 0; i < len(body); i++ {
+			select {
+			case <-req.Context().Done():
+				w.CloseWithError(req.Context().Err())
+				return
+			case <-time.After(stallTimeout / 2):
+			}
+			if _, err := w.Write([]byte{body[i]}); err != nil {
+				return
+			}
+		}
+	}()
+	return &http.Response{StatusCode: http.StatusOK, Body: r, ContentLength: int64(len(body))}, nil
+}
+
 // A slow download is not cut off after a fixed time (http.Client.Timeout
 // covers reading the body too); only a server that stops sending is.
 func TestDownloadSlowButSteady(t *testing.T) {
 	if (&Client{}).http().Timeout != 0 {
 		t.Fatal("the default client limits the whole download")
 	}
-	// The stall timer also covers the connection and the first byte: on a
-	// loaded Windows runner they took longer than 500 ms once. Ten gaps of
-	// a byte fit in it now, and the download still takes 2.5 times as long.
-	old := stallTimeout
-	stallTimeout = time.Second
-	t.Cleanup(func() { stallTimeout = old })
-	body := []byte(strings.Repeat("x", 25))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// A byte every 100 ms, 2.5 s in all.
-		for _, b := range body {
-			w.Write([]byte{b})
-			w.(http.Flusher).Flush()
-			time.Sleep(100 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		const body = "hello"
+		sum := sha256.Sum256([]byte(body))
+		c := &Client{HTTP: &http.Client{Transport: steadyTransport(body)}}
+		start := time.Now()
+		if _, err := c.Download(t.Context(), "https://download.test/asset", filepath.Join(t.TempDir(), "a"), 100, nil, hex.EncodeToString(sum[:])); err != nil {
+			t.Fatal(err)
 		}
-	}))
-	defer srv.Close()
-	sum := sha256.Sum256(body)
-	c := &Client{}
-	if _, err := c.Download(context.Background(), srv.URL, filepath.Join(t.TempDir(), "a"), 100, nil, hex.EncodeToString(sum[:])); err != nil {
-		t.Fatal(err)
-	}
+		if elapsed := time.Since(start); elapsed <= stallTimeout {
+			t.Fatalf("download took %v, want longer than %v", elapsed, stallTimeout)
+		}
+	})
 }
 
 func TestDownloadStalled(t *testing.T) {
