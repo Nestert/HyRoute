@@ -169,6 +169,7 @@ type Runtime struct {
 
 	defs      atomic.Pointer[compiled]
 	udpHealth atomic.Uint64
+	udpExpiry atomic.Pointer[udpPenalty]
 
 	mu       sync.Mutex
 	grp      map[string]*groupState
@@ -422,10 +423,39 @@ func (r *Runtime) serverHealthyLocked(id string, now time.Time) bool {
 	return true
 }
 
-// UDPHealthVersion changes when a probe or a connection streak can
-// alter the set of healthy targets. Busy sockets can check it without
-// locking the selector on every datagram.
-func (r *Runtime) UDPHealthVersion() uint64 { return r.udpHealth.Load() }
+// A standalone fallback becomes eligible when its dial penalty expires,
+// even if no probe or dial has completed in the meantime.
+type udpPenalty struct {
+	until time.Time
+	now   func() time.Time
+}
+
+// UDPHealthVersion changes when a probe, a connection streak or a penalty
+// expiry can alter the pick. Only the first packet past a deadline needs
+// to rescan the penalties; no timer or per-flow polling is needed.
+func (r *Runtime) UDPHealthVersion() uint64 {
+	if p := r.udpExpiry.Load(); p != nil && !p.now().Before(p.until) {
+		r.mu.Lock()
+		if r.udpExpiry.Load() == p {
+			now := r.now()
+			var next time.Time
+			for _, st := range r.mem {
+				until := st.lastErrAt.Add(PenaltyFor)
+				if st.streak >= ChainStreak && until.After(now) && (next.IsZero() || until.Before(next)) {
+					next = until
+				}
+			}
+			r.udpHealth.Add(1)
+			if next.IsZero() {
+				r.udpExpiry.Store(nil)
+			} else {
+				r.udpExpiry.Store(&udpPenalty{next, r.now})
+			}
+		}
+		r.mu.Unlock()
+	}
+	return r.udpHealth.Load()
+}
 
 // UDPHealthy uses the same health criteria as a new UDP pick, without
 // choosing another member (in particular, without advancing round-robin).
@@ -836,6 +866,11 @@ func (r *Runtime) NoteDial(member, dst string, err error) {
 		}
 	}
 	n := st.streak
+	// Penalties all last the same time. Later failures can extend the
+	// earliest one; the expiry check will then pick up the new deadline.
+	if n >= ChainStreak && r.udpExpiry.Load() == nil {
+		r.udpExpiry.Store(&udpPenalty{st.lastErrAt.Add(PenaltyFor), r.now})
+	}
 	down := wasOK && !r.serverHealthyLocked(member, now)
 	if down || len(logs) > 0 {
 		r.udpHealth.Add(1)
@@ -998,6 +1033,7 @@ func (r *Runtime) NoteRejected(group string) {
 // start on the previous session's backup member.
 func (r *Runtime) ResetSession() {
 	r.mu.Lock()
+	r.udpExpiry.Store(nil)
 	defer r.mu.Unlock()
 	for _, st := range r.mem {
 		st.probeThrough = st.probeStarted
