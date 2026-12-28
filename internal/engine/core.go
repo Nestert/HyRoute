@@ -677,6 +677,11 @@ func (c *Core) udpRoute(p *packet.Packet, addr *divert.Address) {
 	now := time.Now()
 	c.mu.Lock()
 	uf := c.udp[key]
+	// Publishing the decision does not mean the owner worker has sent
+	// the first datagram or drained the packets that followed it.
+	if uf != nil && c.pending[pendKey{packet.ProtoUDP, key}] != nil {
+		uf = nil // newFlow queues it or reuses the now-drained flow
+	}
 	var checkHealth bool
 	if uf != nil {
 		uf.last = now
@@ -889,26 +894,32 @@ func (c *Core) dropParkedLocked(pk pendKey, pf *pendingFlow) {
 	}
 }
 
-// unpark ends the parked flow pf once its decision is in and replays the
-// packets that waited, from pf.pkts[from], through the normal path (the
-// tables are populated now).
+// unpark replays packets after the owner decision. For UDP keep the
+// reservation until the last send finishes. New arrivals append under mu;
+// the original batch limits bound both the work and the memory retained.
 func (c *Core) unpark(pk pendKey, pf *pendingFlow, from int) {
 	c.mu.Lock()
-	rest := pf.pkts[from:]
-	if from == 0 && pk.proto == packet.ProtoUDP && c.udp[pk.key] == nil {
-		// A synchronous lookup panicked before publishing a decision.
-		// Drop its batch rather than re-entering that lookup on unwind.
-		rest = nil
+	if pk.proto == packet.ProtoUDP {
+		for from < len(pf.pkts) {
+			uf := c.udp[pk.key]
+			if uf == nil {
+				break // failed lookup or flow closed during replay
+			}
+			pp := pf.pkts[from]
+			from++
+			uf.last = time.Now()
+			c.mu.Unlock()
+			c.replayWhole(&pp, uf, pk.key)
+			c.mu.Lock()
+		}
 	}
+	rest := pf.pkts[from:]
 	c.dropParkedLocked(pk, pf)
 	c.mu.Unlock()
+	if pk.proto == packet.ProtoUDP {
+		return
+	}
 	for i := range rest {
-		if rest[i].orig != nil {
-			// A reassembled datagram is not fragment-shaped:
-			// HandlePacket would lose its originals.
-			c.replayWhole(&rest[i])
-			continue
-		}
 		c.HandlePacket(rest[i].raw, &rest[i].addr)
 	}
 }
