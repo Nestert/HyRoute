@@ -1255,31 +1255,6 @@ func (c *Controller) ProbeGroup(id string) (GroupView, error) {
 	return c.groupView(id, run.notes)
 }
 
-// waitConnectedCtx is waitConnected that also ends with ctx.
-func waitConnectedCtx(ctx context.Context, ep *tunnels.Endpoint, timeout time.Duration) (hysteria.Status, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		st := ep.Status()
-		switch {
-		case st.State == hysteria.Connected:
-			return st, nil
-		case st.State == hysteria.Failed && st.Message != "":
-			return st, errors.New(st.Message)
-		case ctx.Err() != nil:
-			return st, ctx.Err()
-		case time.Now().After(deadline):
-			if st.Message != "" {
-				return st, errors.New(st.Message)
-			}
-			return st, groups.Errorf("Сервер не подключился за %d с", int(timeout.Seconds()))
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
 // ---- local proxies and geodata ----
 
 // proxyGroupDial is a local proxy's connection through group gid: the

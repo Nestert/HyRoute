@@ -66,7 +66,7 @@ func (c *Controller) CheckProfile(id string) (CheckResult, error) {
 	if p.Probed() {
 		limit = 45 * time.Second
 	}
-	st, err := waitConnected(ep, limit, core)
+	st, err := waitConnected(context.Background(), ep, limit, core)
 	step := CheckStep{Name: "Запуск " + core + " и подключение к серверу", Ms: time.Since(start).Milliseconds()}
 	if err != nil {
 		step.Detail = err.Error()
@@ -183,28 +183,52 @@ func (c *Controller) acquire(p hysteria.Profile) (*tunnels.Endpoint, func()) {
 	}
 }
 
-func waitConnected(ep *tunnels.Endpoint, timeout time.Duration, core string) (hysteria.Status, error) {
+var errCheckStopped = errors.New("проверка прервана при отключении")
+
+func waitConnectedCtx(ctx context.Context, ep *tunnels.Endpoint, timeout time.Duration) (hysteria.Status, error) {
+	return waitConnected(ctx, ep, timeout, "")
+}
+
+// Profile checks name the core in timeout messages. Group probes use a
+// generic timeout and can also be cancelled by their caller.
+func waitConnected(ctx context.Context, ep *tunnels.Endpoint, timeout time.Duration, core string) (hysteria.Status, error) {
 	if ep == nil {
-		return hysteria.Status{}, errors.New("проверка прервана при отключении")
+		return hysteria.Status{}, errCheckStopped
 	}
 	deadline := time.Now().Add(timeout)
 	for {
 		st := ep.Status()
+		select {
+		case <-ep.Stopping():
+			return st, errCheckStopped
+		default:
+		}
 		switch {
 		case st.State == hysteria.Connected:
 			return st, nil
 		case st.State == hysteria.Failed && st.Message != "":
 			return st, errors.New(st.Message)
+		case ctx.Err() != nil:
+			return st, ctx.Err()
 		case time.Now().After(deadline):
 			if st.Message != "" {
 				return st, errors.New(st.Message)
+			}
+			if core == "" {
+				return st, groups.Errorf("Сервер не подключился за %d с", int(timeout.Seconds()))
 			}
 			if core != "Hysteria" {
 				return st, fmt.Errorf("%s не подключилась за %d с: сервер не отвечает", core, int(timeout.Seconds()))
 			}
 			return st, errors.New("Hysteria не подключилась за 20 с: сервер не отвечает (порт, obfs-пароль или блокировка UDP)")
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ep.Stopping():
+			return st, errCheckStopped
+		case <-ctx.Done():
+			return st, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
