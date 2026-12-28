@@ -1,0 +1,133 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute ruleset-delete check</title>
+<!-- Serve frontend/ over localhost after npm run build. No HyRoute service. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="1100" height="800"></iframe>
+<script type="module">
+  function fixture(option) {
+    const store = new Map();
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    const data = {
+      Platform: 'macos', StartupNotice: '', Updates: {}, System: { protectedLocation: true },
+      Status: { state: 'disconnected', tunnels: [], warnings: [], settingsRev: 1 },
+      Settings: { defaultAction: 'direct', rules: [], rev: 1 },
+      Groups: { groups: [] }, Profiles: [], Proxies: [], RunningApps: [],
+    };
+    window.runtime = { EventsOn: () => () => {} };
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, args) => {
+        const value = data[method];
+        if (typeof value === 'function') return value(...args);
+        if (value === undefined) throw Error('Unexpected call: ' + method);
+        return structuredClone(value);
+      },
+    } } };
+    store.set('hyroute.expert', '1');
+    store.set('hyroute.setup.done', '1');
+    store.set('hyroute.page', 'rules');
+    if (option) store.set('hyroute.privacy', '1');
+    window.runtime.EventsOn = (name, cb) => {
+      if (name === 'status') window.refresh = cb;
+      return () => {};
+    };
+    data.Status.ruleset = { rev: 1, token: 'a', name: 'Main', count: 2 };
+    data.Settings.ruleset = 'a';
+    data.LintRules = [];
+    window.confirm = () => false; // WKWebView without a JS confirmation delegate
+    window.deleted = [];
+    const list = [
+      { id: 'a', name: 'Main', active: true, rules: 0, defaultAction: 'direct' },
+      { id: 'b', name: option ? '192.0.2.4' : 'Spare', active: false, rules: 2, defaultAction: 'direct', usedBy: ['Office'] },
+    ];
+    data.Rulesets = { saved: true, rev: 1, token: 'a', active: 'a', list };
+    window.changeList = () => {
+      data.Rulesets.rev++;
+      data.Status.ruleset.rev++;
+      window.refresh();
+    };
+    data.DeleteRuleset = async id => {
+      window.deleted.push(id);
+      if (window.rejectDelete) throw Error('Cannot delete this profile');
+      data.Rulesets.list = list.filter(r => r.id !== id);
+    };
+  }
+
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+  let checks = 0;
+  function check(ok, label) {
+    if (!ok) throw Error(label);
+    checks++;
+  }
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    async function load(option = null) {
+      const ready = new Promise(resolve => frame.onload = resolve);
+      frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+        .replace('<head>', '<head><script>(' + fixture.toString() + ')(' + JSON.stringify(option) + ')<\/script>');
+      await ready;
+      await wait();
+      return frame.contentDocument;
+    }
+    const doc = await load();
+    const win = frame.contentWindow;
+    const toggle = doc.querySelector('.rsbar > button');
+    async function open() {
+      toggle.click();
+      await wait();
+      const buttons = doc.querySelectorAll('.rsbar button[title="Удалить"]');
+      check(buttons.length === 1, 'Only the inactive profile can be deleted');
+      buttons[0].click();
+      await wait();
+      const dialog = doc.querySelector('dialog[open]');
+      check(dialog, 'No confirmation dialog');
+      return dialog;
+    }
+    let dialog = await open();
+    check(['Spare', 'Office', '2'].every(text => dialog.textContent.includes(text)), 'Missing profile or network warning');
+    check(doc.activeElement.textContent.trim() === 'Отмена', 'Cancel must be focused first');
+    doc.activeElement.click();
+    await wait();
+    check(!win.deleted.length && doc.activeElement === toggle, 'Cancel or focus restoration failed');
+    dialog = await open();
+    dialog.dispatchEvent(new win.Event('cancel', { cancelable: true }));
+    await wait();
+    check(!win.deleted.length && !doc.querySelector('dialog[open]'), 'Escape did not cancel');
+    dialog = await open();
+    win.changeList();
+    await wait();
+    dialog.querySelector('.danger').click();
+    await wait();
+    check(!win.deleted.length && doc.body.textContent.includes('Список профилей изменился'), 'Stale confirmation accepted');
+    win.rejectDelete = true;
+    dialog = await open();
+    dialog.querySelector('.danger').click();
+    await wait();
+    check(win.deleted.join() === 'b' && doc.body.textContent.includes('Cannot delete this profile'), 'Failure was not reported');
+    win.rejectDelete = false;
+    dialog = await open();
+    const remove = dialog.querySelector('.danger');
+    remove.click();
+    remove.click();
+    await wait();
+    check(win.deleted.join() === 'b,b', 'Repeated confirmation or wrong ID');
+    toggle.click();
+    await wait();
+    check(!doc.querySelector('.rsbar button[title="Удалить"]') && toggle.textContent.includes('Main'), 'Unexpected remaining profiles');
+    const masked = await load(true);
+    masked.querySelector('.rsbar > button').click();
+    await wait();
+    masked.querySelector('.rsbar button[title="Удалить"]').click();
+    await wait();
+    const warning = masked.querySelector('dialog[open]').textContent;
+    check(!warning.includes('Office') && !warning.includes('192.0.2.4'), 'Unmasked names in confirmation');
+    result.textContent = 'PASS: ' + checks + ' ruleset-delete checks';
+  } catch (e) {
+    result.textContent = 'FAIL: ' + e;
+  }
+</script>
