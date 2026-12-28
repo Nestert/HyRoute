@@ -734,10 +734,9 @@ func (c *Core) tooBig(rec *flows.Record, size, limit int, dst netip.AddrPort) {
 	}
 }
 
-// replayWhole replays a parked reassembled datagram (newFlow): its own
-// guard, so that a panic costs only this datagram, not the rest of the
-// flow's parked packets.
-func (c *Core) replayWhole(pp *pendingPkt) {
+// replayWhole sends a parked UDP packet using the published decision,
+// without re-entering the pending queue. Preserve any original fragments.
+func (c *Core) replayWhole(pp *pendingPkt, uf *udpFlow, key nat.FlowKey) {
 	defer c.guard("packet")
 	if c.replayHook != nil {
 		c.replayHook()
@@ -747,8 +746,10 @@ func (c *Core) replayWhole(pp *pendingPkt) {
 		c.Malformed.Add(1)
 		return
 	}
-	p.Orig = pp.orig
-	c.udpOut(&p, &pp.addr)
+	if pp.orig != nil {
+		p.Orig = pp.orig
+	}
+	c.udpApply(uf, &p, &pp.addr, key)
 }
 
 // pendSize is what parking p costs in pendBytes.
