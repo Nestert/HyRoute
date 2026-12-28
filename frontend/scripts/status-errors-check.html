@@ -16,6 +16,7 @@
       callbacks.set(event, cb);
       return () => callbacks.delete(event);
     }};
+    window.statusFields = {};
     window.statusFailure = '';
     window.statusState = 'disconnected';
     window.pollStatus = () => callbacks.get('status')();
@@ -25,7 +26,7 @@
         switch (method) {
           case 'Status':
             if (window.statusFailure) throw Error(window.statusFailure);
-            return { state: window.statusState, settingsRev: 1, tunnels: [], warnings: [] };
+            return { state: window.statusState, settingsRev: 1, tunnels: [], warnings: [], ...window.statusFields };
           case 'Platform': return 'windows';
           case 'StartupNotice': return '';
           case 'Updates': return { core: { version: '1' }, coreUpdate: { version: '2' } };
@@ -86,7 +87,19 @@
     check(!has('Dismissible status failure'), 'Status error dismisses');
     await poll('');
     check(banners().length === 0, 'Clean recovery leaves no stale errors');
-    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: 11 status/action checks';
+    doc.querySelector('.side-status').click();
+    const net = { off: true, rule: 'Home', offBy: 'Home' };
+    win.statusFields = { net, killSwitch: 'blocking', killSwitchError: 'Release failed' };
+    await poll('');
+    check(doc.body.textContent.includes('Kill switch закрыл интернет'), 'Block is visible');
+    check(!doc.body.textContent.includes('весь трафик идёт напрямую'), 'No direct claim while blocked');
+    win.statusFields = { net: { ...net, rule: 'Office' }, killSwitch: 'blocking' };
+    await poll('');
+    check(!doc.body.textContent.includes('весь трафик идёт напрямую'), 'No direct claim after network change');
+    win.statusFields = { net };
+    await poll('');
+    check(doc.body.textContent.includes('весь трафик идёт напрямую'), 'Release succeeded');
+    result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: 15 status/action checks';
     result.dataset.done = 'yes';
   } catch (e) {
     result.textContent = 'ERROR: ' + e;
