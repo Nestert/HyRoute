@@ -194,16 +194,40 @@
     run(() => api.MoveRuleset(r.id, to));
   }
 
-  function remove(r: RulesetView) {
-    let q = `Удалить профиль правил «${hide(r.name)}» и его правила (${r.rules})? Это не отменить.`;
-    if (r.usedBy?.length) {
-      // Network rule names are free text (often a Wi-Fi name): hideNet,
-      // which hide()'s patterns do not cover.
-      q += `\n\nИспользуется правилами сетей: ${r.usedBy.map((n) => `«${hideNet(n)}»`).join(', ')}. После удаления они не будут переключать профиль, пока вы не выберете другой.`;
-    }
-    if (!confirm(q)) return;
+  // WKWebView can cancel window.confirm without presenting a question.
+  let deletion = $state<{ row: RulesetView; rev: number } | null>(null);
+
+  function remove(row: RulesetView) {
+    if (!view || row.active || busy) return;
     close(true);
-    run(() => api.DeleteRuleset(r.id));
+    deletion = { row, rev: view.rev };
+  }
+
+  function presentDeletion(el: HTMLDialogElement) {
+    el.showModal();
+    el.querySelector('button')?.focus();
+    return { destroy: () => el.close() };
+  }
+
+  async function finishDeletion(confirmed: boolean) {
+    if (!deletion) return;
+    const { row, rev } = deletion;
+    deletion = null;
+    if (confirmed) {
+      // A status event can arrive before the refreshed list.
+      if ((ui.status?.ruleset?.rev ?? 0) > rev || view?.rev !== rev || !view.list.some((r) => r.id === row.id && !r.active)) {
+        onerror('Список профилей изменился. Выберите профиль ещё раз.');
+      } else {
+        busy = true;
+        try {
+          await run(() => api.DeleteRuleset(row.id));
+        } finally {
+          busy = false;
+        }
+      }
+    }
+    await tick();
+    toggleBtn?.focus();
   }
 
   function openDialog(mode: 'create' | 'duplicate' | 'rename', source?: string) {
@@ -313,11 +337,40 @@
   {/if}
 </div>
 
+{#if deletion}
+  {@const r = deletion.row}
+  <dialog
+    class="dialog"
+    use:presentDeletion
+    aria-labelledby="delete-profile-title"
+    aria-describedby="delete-profile-detail"
+    oncancel={(e) => {
+      e.preventDefault();
+      finishDeletion(false);
+    }}
+  >
+    <h2 id="delete-profile-title">Удалить профиль правил?</h2>
+    <div id="delete-profile-detail">
+      <p>Профиль «{hide(r.name)}» и его правила ({r.rules}) будут удалены. Это не отменить.</p>
+      {#if r.usedBy?.length}
+        <p>Используется правилами сетей: {r.usedBy.map((n) => `«${hideNet(n)}»`).join(', ')}.
+          После удаления они не будут переключать профиль, пока вы не выберете другой.</p>
+      {/if}
+    </div>
+    <div class="actions">
+      <button onclick={() => finishDeletion(false)}>Отмена</button>
+      <button class="danger" onclick={() => finishDeletion(true)}>Удалить</button>
+    </div>
+  </dialog>
+{/if}
+
 {#if dialog && view}
   <RulesetDialog mode={dialog.mode} source={dialog.source} {view} {beforeSwitch} onclose={() => (dialog = null)} ondone={done} />
 {/if}
 
 <style>
+  dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+  dialog[open] { width: min(440px, 94vw); max-height: 88vh; overflow: auto; overflow-wrap: anywhere; color: var(--text); }
   .rsbar { position: relative; max-width: 100%; }
   .rsbar > button { max-width: min(320px, 100%); }
   .rsbar > button b { max-width: 180px; display: inline-block; vertical-align: bottom; }
