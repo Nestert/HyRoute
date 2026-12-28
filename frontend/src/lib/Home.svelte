@@ -282,6 +282,7 @@
     const n = net;
     if (!n?.off || st?.state !== 'disconnected') return '';
     const by = hideNet(n.offBy || n.rule);
+    if (st.killSwitch || st.killSwitchError) return `Отключено правилом сети «${by}».`;
     if (n.offBy && n.offBy !== n.rule) {
       return `Отключено правилом сети «${by}». Правило этой сети («${hideNet(n.rule)}») подключение не меняет — весь трафик идёт напрямую. Кнопка включения подключит до следующей смены сети.`;
     }
