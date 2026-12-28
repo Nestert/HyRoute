@@ -64,6 +64,7 @@ type Endpoint struct {
 	recv     atomic.Int64
 	users    int           // Acquire references (test endpoints)
 	started  chan struct{} // closed once r.Start has returned
+	stopping chan struct{} // closed when the manager retires this endpoint
 	// ipKey holds this endpoint's server IPs in the union. It is unique per
 	// endpoint, not per profile: an endpoint that is still stopping must
 	// not remove the exclusion of the one that already replaced it.
@@ -72,6 +73,10 @@ type Endpoint struct {
 	// temporary one.
 	onDial func(id, dst string, err error)
 }
+
+// Stopping closes when this endpoint is retired. A runner's initial
+// Stopped status alone does not mean it has been shut down.
+func (e *Endpoint) Stopping() <-chan struct{} { return e.stopping }
 
 func (e *Endpoint) Available() bool    { return e.r.Available() }
 func (e *Endpoint) UDPAvailable() bool { return e.r.UDPAvailable() }
@@ -222,7 +227,8 @@ func (m *Manager) start(key string, p hysteria.Profile, test bool) *Endpoint {
 // newEndpoint creates an endpoint that is neither registered nor started.
 // It holds no resources yet, so dropping it costs nothing.
 func (m *Manager) newEndpoint(key string, p hysteria.Profile, test bool) *Endpoint {
-	e := &Endpoint{ID: p.ID, Profile: p, Test: test, Started: time.Now(), started: make(chan struct{})}
+	e := &Endpoint{ID: p.ID, Profile: p, Test: test, Started: time.Now(),
+		started: make(chan struct{}), stopping: make(chan struct{})}
 	e.ipKey = fmt.Sprintf("%s#%d", key, m.seq.Add(1))
 	if !test {
 		e.onDial = m.OnDial
@@ -265,6 +271,7 @@ func (m *Manager) run(e *Endpoint, p hysteria.Profile) {
 }
 
 func (m *Manager) stop(e *Endpoint) {
+	close(e.stopping)
 	// An endpoint is registered before it starts: a Stop that came first
 	// would be a no-op and leave the Hysteria started after it running.
 	<-e.started
