@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HyRoute rule-site check</title>
+<!-- Serve frontend/ over localhost after npm run build. No HyRoute service. -->
+<pre id="result">Checking the built UI…</pre>
+<iframe title="Test window" width="1100" height="800"></iframe>
+<script type="module">
+  function fixture(option) {
+    const store = new Map();
+    Object.defineProperty(window, 'localStorage', {
+      value: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    });
+    const data = {
+      Platform: 'macos', StartupNotice: '', Updates: {}, System: { protectedLocation: true },
+      Status: { state: 'disconnected', tunnels: [], warnings: [], settingsRev: 1 },
+      Settings: { defaultAction: 'direct', rules: [], rev: 1 },
+      Groups: { groups: [] }, Profiles: [], Proxies: [], RunningApps: [],
+    };
+    window.runtime = { EventsOn: () => () => {} };
+    window.go = { main: { Bridge: {
+      Mode: async () => 'normal',
+      Call: async (method, args) => {
+        const value = data[method];
+        if (typeof value === 'function') return value(...args);
+        if (value === undefined) throw Error('Unexpected call: ' + method);
+        return structuredClone(value);
+      },
+    } } };
+    store.set('hyroute.expert', '1');
+    store.set('hyroute.setup.done', '1');
+    store.set('hyroute.page', 'rules');
+    Object.assign(data, {
+      Rulesets: { list: [], saved: false }, LintRules: [], DuplicateRule: -1,
+      SaveSettings(s) {
+        window.submitted = s.rules[0].domains;
+        // Exercise the editor's handling of the Go validation error.
+        if (window.submitted.includes('.!')) throw Error('Правило №1: «.!»: в имени сайта не бывает символа «!»');
+        window.saved = s.rules;
+        data.Settings = s;
+        return { rev: 2 };
+      },
+    });
+  }
+
+  const result = document.querySelector('#result');
+  const frame = document.querySelector('iframe');
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+  let checks = 0;
+  function check(ok, label) {
+    if (!ok) throw Error(label);
+    checks++;
+  }
+  try {
+    const html = await (await fetch('../dist/index.html')).text();
+    async function load(option = null) {
+      const ready = new Promise(resolve => frame.onload = resolve);
+      frame.srcdoc = html.replaceAll('"/assets/', '"/dist/assets/')
+        .replace('<head>', '<head><script>(' + fixture.toString() + ')(' + JSON.stringify(option) + ')<\/script>');
+      await ready;
+      await wait();
+      return frame.contentDocument;
+    }
+    const doc = await load();
+    const win = frame.contentWindow;
+    doc.querySelector('header button.primary').click();
+    await wait();
+    const field = doc.querySelector('.chip-input');
+    field.focus();
+    field.value = 'not a domain !';
+    field.dispatchEvent(new win.Event('input', { bubbles: true }));
+    field.blur();
+    await wait();
+    const save = () => [...doc.querySelectorAll('button')].find(b => b.textContent.trim() === 'Сохранить').click();
+    save();
+    await wait();
+    check(win.submitted?.join() === '.not,.a,.domain,.!', 'Unexpected site list');
+    check(!win.saved, 'Partial rule saved');
+    check(doc.body.textContent.includes('в имени сайта не бывает'), 'Missing validation error');
+    const chips = doc.querySelectorAll('.chip .x');
+    check(chips.length === 4, 'Draft not preserved');
+    chips[3].click();
+    await wait();
+    save();
+    await wait();
+    check(win.saved?.length === 1 && win.saved[0].domains.join() === '.not,.a,.domain', 'Corrected rule not saved');
+    check(!doc.querySelector('.chip-input'), 'Editor did not close after correction');
+    result.textContent = 'PASS: ' + checks + ' rule-site checks';
+  } catch (e) {
+    result.textContent = 'FAIL: ' + e;
+  }
+</script>
