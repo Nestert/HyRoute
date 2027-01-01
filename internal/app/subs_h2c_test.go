@@ -56,6 +56,12 @@ func TestH2CMismatch(t *testing.T) {
 	if !h2cMismatch(errors.New(`net/http: HTTP/1.x transport connection broken: malformed HTTP response "\x00\x00\x12\x04"`)) {
 		t.Fatal("an HTTP/2 preface answer is not recognized")
 	}
+	if !h2cMismatch(errors.New(`Get "http://example.test": readLoopPeekFailLocked: %!w(<nil>)`)) {
+		t.Fatal("an unsolicited server preface is not recognized")
+	}
+	if h2cMismatch(errors.New("readLoopPeekFailLocked: i/o timeout")) {
+		t.Fatal("a read timeout is not a server preface")
+	}
 	if h2cMismatch(errors.New("connection refused")) {
 		t.Fatal("an ordinary error must not match")
 	}

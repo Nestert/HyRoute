@@ -133,8 +133,14 @@ func subRedirect(req *http.Request, via []*http.Request) error {
 // request with HTTP/2 frames: a panel that speaks h2c — HTTP/2 without
 // TLS, prior knowledge.
 func h2cMismatch(err error) bool {
-	return err != nil && strings.Contains(err.Error(),
-		"HTTP/1.x transport connection broken: malformed HTTP response")
+	if err == nil {
+		return false
+	}
+	// If SETTINGS arrives before net/http registers the request, its read
+	// loop sees unsolicited bytes with a successful (nil error) Peek.
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP/1.x transport connection broken: malformed HTTP response") ||
+		strings.HasSuffix(msg, "readLoopPeekFailLocked: %!w(<nil>)")
 }
 
 // h2cClient speaks HTTP/2 without TLS (h2c) over the same direct dial:
