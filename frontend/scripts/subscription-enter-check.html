@@ -78,6 +78,44 @@
       await tick();
       check(!doc.body.textContent.includes('Test retry'), 'retry clears error');
       check(setup ? w.adds === 1 : w.adds === 0 && !!doc.querySelector('.preview'), 'single add or preview');
+      if (!setup) {
+        const edit = async value => {
+          field.value = value;
+          field.dispatchEvent(new w.Event('input', { bubbles: true }));
+          await tick();
+        };
+        const a = field.value, b = 'https://example.invalid/other';
+        await edit(b);
+        check(!doc.querySelector('.preview'), 'changing the link hides the previous preview');
+        await edit(a);
+        check(!!doc.querySelector('.preview'), 'restoring the link restores the preview');
+        enter();
+        await tick();
+        await edit(b);
+        w.requests.shift().reject(Error('Old preview failed'));
+        await tick();
+        check(!doc.body.textContent.includes('Old preview failed'), 'late error from the first link not shown for the second');
+        check(!doc.querySelector('.preview') && w.adds === 0, 'no stale preview or add');
+        enter();
+        await tick();
+        await edit('  ' + b + ' ');
+        w.requests.shift().reject(Error('Current preview failed'));
+        await tick();
+        check(doc.body.textContent.includes('Current preview failed'), 'same trimmed link keeps its error');
+        await edit(a);
+        check(!doc.body.textContent.includes('Current preview failed'), 'editing a failed link hides its error');
+        enter();
+        await tick();
+        await edit(b);
+        w.requests.shift().resolve({ token: 'first', count: 1, title: 'First', warnings: [], errors: [], names: [] });
+        await tick();
+        check(!doc.querySelector('.preview'), 'late success stays hidden for a different link');
+        enter();
+        await tick();
+        w.requests.shift().resolve({ token: 'second', count: 1, title: 'Second', warnings: [], errors: [], names: [] });
+        await tick();
+        check(doc.querySelector('.preview input')?.value === 'Second', 'second link can be previewed after editing');
+      }
     }
     result.textContent = failures.length ? 'FAIL: ' + failures.join('; ') : 'PASS: ' + checks + ' keyboard checks';
   } catch (e) {
