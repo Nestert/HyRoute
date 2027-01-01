@@ -474,7 +474,7 @@ func (c *Controller) Subscriptions() []SubView {
 				}
 			}
 		}
-		v.NextAt = nextAt(s)
+		v.NextAt = c.nextSubscriptionAt(s, now)
 		if s.Proxies != nil {
 			v.ProxyPassword = s.Proxies.Password
 		}
@@ -787,6 +787,12 @@ func (c *Controller) updateSubscription(id string, tag time.Time) (MergeStats, e
 	}
 	sub := c.subs[i]
 	c.mu.Unlock()
+	return c.fetchAndApply(sub, tag)
+}
+
+// fetchAndApply runs with the subscription lock held, outside c.mu.
+func (c *Controller) fetchAndApply(sub store.Subscription, tag time.Time) (MergeStats, error) {
+	id := sub.ID
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	res, err := c.fetch(ctx, sub.URL)
@@ -840,6 +846,7 @@ func (c *Controller) recordSubErrorInfo(id string, err error, userInfo string, a
 	next := slices.Clone(c.subs)
 	if i := slices.IndexFunc(next, func(s store.Subscription) bool { return s.ID == id }); i >= 0 {
 		next[i].LastAttempt, next[i].LastError = time.Now(), err.Error()
+		next[i].RetryWith = c.Version
 		if userInfo != "" {
 			next[i].UserInfo, next[i].InfoAt = userInfo, at
 		}
@@ -908,6 +915,7 @@ func (c *Controller) applyFetched(id string, res FetchResult, rollback bool, tag
 		s.InfoAt = s.LastUpdate
 	}
 	s.LastUpdate, s.LastAttempt, s.LastError = now, now, ""
+	s.UpdatedWith, s.RetryWith = c.Version, ""
 	if snapErr != nil {
 		// The profiles are applied; a rollback may now return to an older
 		// version than the one before them.
@@ -1023,6 +1031,7 @@ func (c *Controller) DeleteSubscription(id string) error {
 // RunScheduler updates enabled subscriptions: "startup" ones once now
 // (retried until that succeeds), interval ones when due. It returns when
 // ctx ends.
+// A new release also refreshes interval subscriptions once on upgrade.
 func (c *Controller) RunScheduler(ctx context.Context) {
 	started := time.Now()
 	c.mu.Lock()
@@ -1034,13 +1043,10 @@ func (c *Controller) RunScheduler(ctx context.Context) {
 	}
 	c.mu.Unlock()
 	for _, id := range startup {
-		c.mu.Lock()
-		i := slices.IndexFunc(c.subs, func(s store.Subscription) bool { return s.ID == id })
-		due := i >= 0 && (c.subs[i].Interval == "startup" || c.due(c.subs[i], time.Now(), started))
-		c.mu.Unlock()
-		if due {
-			c.UpdateSubscription(id)
+		if ctx.Err() != nil {
+			return
 		}
+		c.updateScheduled(id, started, true)
 	}
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -1059,7 +1065,10 @@ func (c *Controller) RunScheduler(ctx context.Context) {
 			}
 			c.mu.Unlock()
 			for _, id := range ids {
-				c.UpdateSubscription(id)
+				if ctx.Err() != nil {
+					return
+				}
+				c.updateScheduled(id, started, false)
 			}
 		}
 	}
@@ -1099,7 +1108,7 @@ func (c *Controller) due(s store.Subscription, now, started time.Time) bool {
 		// up yet): retry until one succeeds.
 		return s.LastError != "" && s.LastUpdate.Before(started) && now.Sub(s.LastAttempt) >= retry
 	}
-	d, ok := intervals[s.Interval]
+	_, ok := intervals[s.Interval]
 	if !s.Enabled || !ok {
 		return false
 	}
@@ -1109,10 +1118,7 @@ func (c *Controller) due(s store.Subscription, now, started time.Time) bool {
 	if s.LastAttempt.Sub(now) > retry {
 		return true
 	}
-	if s.LastError != "" && now.Sub(s.LastAttempt) >= retry && now.Sub(s.LastUpdate) >= d {
-		return true
-	}
-	return now.Sub(s.LastAttempt) >= d
+	return !now.Before(c.nextSubscriptionAt(s, now))
 }
 
 func (c *Controller) saveSubsLocked(list []store.Subscription) error {

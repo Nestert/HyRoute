@@ -23,6 +23,11 @@ type Subscription struct {
 	// Interval: manual | startup | 6h | 12h | 24h.
 	Interval string `json:"interval"`
 
+	// A missing version denotes profiles imported before version tracking.
+	// RetryWith preserves the retry delay across restarts after a failed fetch.
+	UpdatedWith string `json:"updatedWith,omitempty"`
+	RetryWith   string `json:"retryWith,omitempty"`
+
 	LastUpdate  time.Time      `json:"lastUpdate"`  // last successful update
 	LastAttempt time.Time      `json:"lastAttempt"` // last try, success or not
 	LastError   string         `json:"lastError"`
