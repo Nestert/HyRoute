@@ -180,7 +180,7 @@ func (c *Controller) dnsNamesLocked() dnspolicy.Names {
 			n.Servers = append(n.Servers, p.Host)
 		}
 		if p.Balance != nil {
-			for _, node := range p.Balance.Nodes {
+			for _, node := range p.Balance.DialNodes() {
 				if _, err := netip.ParseAddr(node.Host); err != nil {
 					n.Servers = append(n.Servers, node.Host)
 				}

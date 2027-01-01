@@ -129,6 +129,34 @@ func subRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// h2cMismatch reports Go's error for a server that answers an HTTP/1.x
+// request with HTTP/2 frames: a panel that speaks h2c — HTTP/2 without
+// TLS, prior knowledge.
+func h2cMismatch(err error) bool {
+	if err == nil {
+		return false
+	}
+	// If SETTINGS arrives before net/http registers the request, its read
+	// loop sees unsolicited bytes with a successful (nil error) Peek.
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP/1.x transport connection broken: malformed HTTP response") ||
+		strings.HasSuffix(msg, "readLoopPeekFailLocked: %!w(<nil>)")
+}
+
+// h2cClient speaks HTTP/2 without TLS (h2c) over the same direct dial:
+// a panel whose cleartext port serves only HTTP/2 is retried with it.
+func h2cClient() *http.Client {
+	client := subClient()
+	tr := directTransport.Clone()
+	tr.Protocols = new(http.Protocols)
+	tr.Protocols.SetUnencryptedHTTP2(true)
+	tr.DisableKeepAlives = true
+	// A redirect to HTTPS must use the normal TLS handshake and certificate checks.
+	tr.RegisterProtocol("https", directTransport)
+	client.Transport = tr
+	return client
+}
+
 // subTunnelClient downloads a subscription through tun (the main
 // server's tunnel), for a panel the network blocks: as subClient, with
 // the same header bound.
@@ -317,6 +345,17 @@ func (c *Controller) requestSubscription(req *http.Request, preferVPN bool) (Fet
 		tr.Protocols.SetHTTP1(true)
 		client.Transport = tr
 		resp, err = client.Do(retry)
+	}
+	// A panel that answers HTTP/2 on its plain port (h2c): retry the
+	// same request speaking HTTP/2. http:// only — over TLS the transport
+	// negotiates HTTP/2 itself (ALPN).
+	// If the panel rejects the HTTP/1 request immediately, a reset or EOF
+	// can reach the client before it gets to parse the SETTINGS frame.
+	if err != nil && req.Method == http.MethodGet && req.URL.Scheme == "http" &&
+		(h2cMismatch(err) || subConnectionClosed(err)) {
+		if r2, err2 := h2cClient().Do(req.Clone(req.Context())); err2 == nil {
+			resp, err = r2, nil
+		}
 	}
 	if err != nil {
 		// The error text contains the URL: never show it.

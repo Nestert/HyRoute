@@ -134,7 +134,7 @@ func outbound(s Settings, r Run, tag string) (map[string]any, error) {
 	}
 	st := stream(s, name)
 	if r.Via != nil {
-		st["sockopt"] = map[string]any{"dialerProxy": viaTag}
+		st["sockopt"] = socketSettings(s, viaTag)
 	}
 	return map[string]any{
 		"tag":      tag,
@@ -191,6 +191,9 @@ func stream(s Settings, name string) map[string]any {
 		network = "raw"
 	}
 	st := map[string]any{"network": network}
+	if s.Sockopt != "" {
+		st["sockopt"] = socketSettings(s, "")
+	}
 	// The host the HTTP transports send: the link's, else the TLS name,
 	// else the server's.
 	host := firstNonEmpty(s.Host, s.SNI, name)
@@ -263,6 +266,15 @@ func stream(s Settings, name string) map[string]any {
 		}
 		if s.VerifyName != "" {
 			t["verifyPeerCertByName"] = s.VerifyName
+		}
+		if s.TLSMin != "" {
+			t["minVersion"] = s.TLSMin
+		}
+		if s.TLSMax != "" {
+			t["maxVersion"] = s.TLSMax
+		}
+		if s.CipherSuites != "" {
+			t["cipherSuites"] = s.CipherSuites
 		}
 		st["tlsSettings"] = t
 	case "reality":

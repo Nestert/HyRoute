@@ -31,7 +31,7 @@ var xhttpExtraKeys = map[string]bool{
 
 // downloadKeys: the download half's address and its transport.
 var downloadKeys = map[string]bool{
-	"address": true, "port": true, "network": true, "security": true,
+	"address": true, "port": true, "network": true, "security": true, "sockopt": true,
 	"tlsSettings": true, "realitySettings": true, "xhttpSettings": true, "splithttpSettings": true,
 }
 
@@ -114,7 +114,19 @@ func cleanDownload(v json.RawMessage, path string, dropped *[]string) (json.RawM
 	}
 	out := cleanObject(m, path+".", downloadKeys, dropped, func(k string, v json.RawMessage, path string) (json.RawMessage, bool) {
 		switch k {
+		case "sockopt":
+			opt, err := ParseSocketOptions(string(v))
+			if err != nil || opt == (SocketOptions{}) {
+				return nil, false
+			}
+			b, err := json.Marshal(opt)
+			return b, err == nil
 		case "tlsSettings":
+			var tls map[string]json.RawMessage
+			if json.Unmarshal(v, &tls) == nil && string(tls["allowInsecure"]) == "false" {
+				delete(tls, "allowInsecure")
+				v, _ = json.Marshal(tls)
+			}
 			return cleanFlat(v, path, tlsClientKeys, dropped)
 		case "realitySettings":
 			return cleanFlat(v, path, realityClientKeys, dropped)
@@ -125,7 +137,29 @@ func cleanDownload(v json.RawMessage, path string, dropped *[]string) (json.RawM
 			for key := range xhttpExtraKeys {
 				keys[key] = key != "downloadSettings"
 			}
-			return cleanFlat(v, path, keys, dropped)
+			// Flatten a nested extra through the same list. Do not allow
+			// it to add another download path or override the outer mode.
+			var x map[string]json.RawMessage
+			if json.Unmarshal(v, &x) != nil || x == nil {
+				return nil, false
+			}
+			if raw, ok := x["extra"]; ok {
+				var extra map[string]json.RawMessage
+				if json.Unmarshal(raw, &extra) == nil && extra != nil {
+					delete(x, "extra")
+					for field, value := range extra {
+						if !keys[field] {
+							*dropped = append(*dropped, path+".extra")
+							continue
+						}
+						if _, exists := x[field]; !exists {
+							x[field] = value
+						}
+					}
+				}
+			}
+			b, err := json.Marshal(cleanObject(x, path+".", keys, dropped, nil))
+			return b, err == nil
 		}
 		return v, true
 	})

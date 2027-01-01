@@ -165,6 +165,13 @@
       </div>
     {/if}
     {#if p.balance}
+      {#if p.balance.chain?.length}
+        <div class="note info">
+          Цепочка из подписки в порядке от входа к выходу:
+          {p.balance.chain.map((node) => node.protocol.toUpperCase()).reverse().join(' · ')}.
+          Выбранный ниже первый VPN будет подключён перед этой цепочкой.
+        </div>
+      {/if}
       <div class="grid">{@render ingressPicker()}</div>
     {:else}
     <div class="grid">

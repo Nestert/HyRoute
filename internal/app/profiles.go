@@ -30,6 +30,7 @@ type ProfileSummary struct {
 	Protocol  string `json:"protocol"`
 	Transport string `json:"transport"`
 	Flow      string `json:"flow"`
+	Chain     bool   `json:"chain,omitempty"`
 	Balance   bool   `json:"balance,omitempty"`
 	Via       string `json:"via,omitempty"`
 	// Main: rules without an explicit profile use this one.
@@ -75,6 +76,15 @@ func (c *Controller) summaryLocked(p *hysteria.Profile) ProfileSummary {
 	}
 	if p.Balance != nil {
 		s.Balance, s.Transport, s.Server = true, "leastLoad", fmt.Sprintf("%d узлов", len(p.Balance.Nodes))
+		if path := p.Balance.Chain; len(path) > 0 {
+			s.Server = fmt.Sprintf("Цепочка из подписки · узлов %d", len(path))
+			s.Chain = true
+			var protocols []string
+			for i := len(path) - 1; i >= 0; i-- {
+				protocols = append(protocols, strings.ToUpper(path[i].Protocol))
+			}
+			s.Transport = strings.Join(protocols, " · ")
+		}
 	}
 	s.SourceName = c.sourceNameLocked(p.Source)
 	c.pingLocked(p, &s)
@@ -428,7 +438,7 @@ func (c *Controller) SaveProfile(p hysteria.Profile) (ProfileSummary, error) {
 		}
 	case p.Balance != nil || cur != nil && cur.Balance != nil:
 		c.mu.Unlock()
-		return ProfileSummary{}, errors.New("балансировщик Xray обновляется из подписки")
+		return ProfileSummary{}, errors.New("составной профиль Xray обновляется из подписки")
 	}
 	if p.Via != "" {
 		if groups.IsGroupID(p.Via) {
@@ -607,7 +617,7 @@ func (c *Controller) ExportURI(id string) (string, error) {
 		return "", err
 	}
 	if p.Balance != nil {
-		return "", errors.New("балансировщик Xray нельзя представить одной ссылкой VLESS")
+		return "", errors.New("составной профиль Xray нельзя представить одной ссылкой VLESS")
 	}
 	return p.URI(), nil
 }

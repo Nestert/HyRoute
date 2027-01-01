@@ -391,9 +391,9 @@ func (s *Supervisor) resolveHost(ctx context.Context, host string) ([]netip.Addr
 // resolveBalance pins one address of each available node. A DNS failure
 // leaves that node out of this run without disabling the entire profile.
 func (s *Supervisor) resolveBalance(ctx context.Context) (nodes, excluded []netip.Addr) {
-	nodes = make([]netip.Addr, len(s.Profile.Balance.Nodes))
+	nodes = make([]netip.Addr, len(s.Profile.Balance.DialNodes()))
 	var wg sync.WaitGroup
-	for i, n := range s.Profile.Balance.Nodes {
+	for i, n := range s.Profile.Balance.DialNodes() {
 		wg.Go(func() {
 			if ips, err := s.resolveHost(ctx, n.Host); err == nil {
 				nodes[i] = pickPinned(ips, netip.Addr{})
@@ -474,7 +474,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 		}
 		balanceIPs, ips = s.resolveBalance(ctx)
 		if len(ips) == 0 {
-			return 0, ErrTimeout, "Не удалось разрешить ни один адрес балансировщика Xray"
+			return 0, ErrTimeout, "Не удалось разрешить адрес входного сервера Xray"
 		}
 	} else {
 		ips, err = s.resolve(ctx)
