@@ -83,7 +83,8 @@ type Rule struct {
 type AppMatch struct {
 	Pattern string `json:"pattern"`
 	// Kind: "name" (exe basename), "path" (full path) or "glob" (full path
-	// with * and ?). Empty = detect from the pattern.
+	// with * and ?), or "package" (an exact Android package ID).
+	// Empty = detect from the pattern.
 	Kind            string `json:"kind,omitempty"`
 	InheritChildren bool   `json:"inheritChildren,omitempty"`
 }
@@ -137,9 +138,10 @@ func (s DomainSource) String() string {
 
 // Subject is what the engine knows about a new flow.
 type Subject struct {
-	Proc  *procinfo.Info // nil when the owner is unknown
-	Proto uint8          // 6 or 17
-	Dst   netip.AddrPort
+	Proc       *procinfo.Info // nil when a desktop owner is unknown
+	AppPackage string         // exact Android package ID, if available
+	Proto      uint8          // 6 or 17
+	Dst        netip.AddrPort
 }
 
 // Result is the outcome of an evaluation.
@@ -193,7 +195,7 @@ const (
 )
 
 type appPat struct {
-	kind    string // name, path, glob
+	kind    string // name, path, glob, package
 	app     string // normalized pattern
 	bare    string // name: app without ".exe" where exeOptional, else ""
 	inherit bool
@@ -363,6 +365,11 @@ func AppKind(pattern string) string {
 	return "name"
 }
 
+var androidPackage = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$`)
+
+// ValidAppPackage reports whether name is a literal Android package ID.
+func ValidAppPackage(name string) bool { return androidPackage.MatchString(name) }
+
 // AllApps is the rule's application list, old single form included.
 func (r Rule) AllApps() []AppMatch {
 	out := append([]AppMatch(nil), r.Apps...)
@@ -425,6 +432,11 @@ func compileRule(i int, r Rule, g Geo) (compiled, error) {
 				ap.bare = b
 			}
 		case "path", "glob":
+		case "package":
+			if !ValidAppPackage(p) || a.InheritChildren {
+				return cr, fmt.Errorf("%s: укажите точный идентификатор пакета Android", cr.name)
+			}
+			ap.app = p
 		default:
 			return cr, fmt.Errorf("%s: неизвестный тип программы %q", cr.name, a.Kind)
 		}
@@ -488,12 +500,17 @@ func normPath(p string) string {
 	return strings.ToLower(p)
 }
 
-func (r *compiled) matchApp(p *procinfo.Info) bool {
+func (r *compiled) matchApp(sub Subject) bool {
 	if !r.hasApp() {
 		return true
 	}
 	for i := range r.apps {
-		if r.apps[i].matchChain(p) {
+		a := &r.apps[i]
+		if a.kind == "package" {
+			if a.app == sub.AppPackage {
+				return true
+			}
+		} else if a.matchChain(sub.Proc) {
 			return true
 		}
 	}
@@ -608,7 +625,7 @@ func (r *compiled) base(sub Subject) bool {
 	if len(r.ports) > 0 && !matchPort(r.ports, sub.Dst.Port()) {
 		return false
 	}
-	if r.hasApp() && (sub.Proc == nil || !r.matchApp(sub.Proc)) {
+	if !r.matchApp(sub) {
 		return false
 	}
 	return true

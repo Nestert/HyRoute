@@ -7,6 +7,9 @@
 # Local dev secrets (share links, test profiles).
 /.dev/
 
+# Standalone Android and iOS repository.
+/HyRoute-Mobile/
+
 # Wails / frontend. frontend/dist IS committed so a Windows build needs
 # only Go (scripts/build.ps1 -Frontend rebuilds it with npm).
 /build/bin/
@@ -19,3 +22,8 @@
 # The release workflow's notes and files for its publish job: package.ps1
 # refuses a dirty tree, so they must not show as untracked.
 /out/
+
+# Local workspace, nested checkout and runtime data.
+/.vs/
+/HyRoute/
+/srvdata/

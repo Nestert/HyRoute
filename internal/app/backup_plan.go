@@ -17,6 +17,7 @@ import (
 	"github.com/lardan099/hyroute/internal/backup"
 	"github.com/lardan099/hyroute/internal/dnspolicy"
 	"github.com/lardan099/hyroute/internal/groups"
+	"github.com/lardan099/hyroute/internal/happ"
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/netmode"
 	"github.com/lardan099/hyroute/internal/rules"
@@ -216,9 +217,14 @@ func validServer(p hysteria.Profile, secrets bool) (hysteria.Profile, error) {
 	return p, nil
 }
 
-// validSubURL is httpFetch's check: http(s) with a host.
+// validSubURL is httpFetch's check: http(s) with a host. A happ:// link
+// is accepted when it decrypts into such a URL.
 func validSubURL(raw string) error {
-	u, err := url.Parse(raw)
+	target, err := happ.Resolve(raw)
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(target)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("ссылка подписки должна начинаться с http:// или https://")
 	}

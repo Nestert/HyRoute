@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/lardan099/hyroute/internal/store"
+	"github.com/lardan099/hyroute/internal/subscription"
 )
 
 const (
@@ -53,18 +54,18 @@ func TestParseUserInfo(t *testing.T) {
 		{"garbage", ""},
 		{"", ""},
 		{"foo=1; bar=2", ""},
-		{"upload=1;" + strings.Repeat(" ", maxInfoHeader-8), ""},
+		{"upload=1;" + strings.Repeat(" ", subscription.MaxInfoHeader-8), ""},
 	} {
-		got := normalizeUserInfo(tc.in)
+		got := subscription.NormalizeUserInfo(tc.in)
 		if got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.in, got, tc.want)
 		}
-		if got != "" && normalizeUserInfo(got) != got {
+		if got != "" && subscription.NormalizeUserInfo(got) != got {
 			t.Errorf("%q: canonical form %q does not read back", tc.in, got)
 		}
 	}
-	if _, ok := parseUserInfo("upload=1;" + strings.Repeat(" ", maxInfoHeader-9)); !ok {
-		t.Error("a header of exactly maxInfoHeader bytes refused")
+	if _, ok := subscription.ParseUserInfo("upload=1;" + strings.Repeat(" ", subscription.MaxInfoHeader-9)); !ok {
+		t.Error("a header of exactly subscription.MaxInfoHeader bytes refused")
 	}
 }
 
@@ -73,11 +74,11 @@ func FuzzParseUserInfo(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		n := normalizeUserInfo(s)
-		if normalizeUserInfo(n) != n {
+		n := subscription.NormalizeUserInfo(s)
+		if subscription.NormalizeUserInfo(n) != n {
 			t.Fatalf("%q: %q is not canonical", s, n)
 		}
-		if u, ok := parseUserInfo(s); ok {
+		if u, ok := subscription.ParseUserInfo(s); ok {
 			newSubInfo(u, time.Unix(1_700_000_000, 0), time.Unix(1_700_000_000, 0))
 		}
 	})
@@ -92,7 +93,7 @@ func FuzzSubInfo(f *testing.F) {
 	f.Add(int64(0), int64(0), int64(0), int64(253402300), false, false, false, true, int64(1_790_000_000))
 	f.Add(int64(-5), int64(math.MaxInt64), int64(math.MinInt64), int64(math.MaxInt64), true, true, true, true, int64(math.MaxInt64))
 	f.Fuzz(func(t *testing.T, up, down, total, expire int64, hu, hd, ht, he bool, now int64) {
-		u := userInfo{Upload: up, Download: down, Total: total, Expire: expire, HasUpload: hu, HasDownload: hd, HasTotal: ht, HasExpire: he}
+		u := subscription.UserInfo{Upload: up, Download: down, Total: total, Expire: expire, HasUpload: hu, HasDownload: hd, HasTotal: ht, HasExpire: he}
 		if now < 0 {
 			now = -(now + 1)
 		}
@@ -128,7 +129,7 @@ func FuzzSubInfo(f *testing.F) {
 
 func info(t *testing.T, header string, at, now time.Time) *SubInfo {
 	t.Helper()
-	u, ok := parseUserInfo(header)
+	u, ok := subscription.ParseUserInfo(header)
 	if !ok {
 		t.Fatalf("%q does not parse", header)
 	}
@@ -176,7 +177,7 @@ func TestSubInfoBigValues(t *testing.T) {
 	}
 	// A far-future seconds value meaning "never" is not read as a 1978
 	// date in milliseconds.
-	if u, ok := parseUserInfo("expire=253402300799"); ok || u.HasExpire {
+	if u, ok := subscription.ParseUserInfo("expire=253402300799"); ok || u.HasExpire {
 		t.Fatalf("%+v", u)
 	}
 	if i := info(t, "total=10; expire=253402300799", now, now); i == nil || i.Expire != 0 || i.Level != "" {
@@ -604,9 +605,9 @@ func TestHTTPFetchPanelHeaders(t *testing.T) {
 
 	// (c) oversized values are dropped.
 	serve(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Subscription-Userinfo", "upload=1;"+strings.Repeat("x", maxInfoHeader+1-9))
-		w.Header().Set("Support-Url", "https://t.me/"+strings.Repeat("a", maxLinkLen+1-13))
-		w.Header().Set("Profile-Title", strings.Repeat("T", 4*maxInfoHeader+1))
+		w.Header().Set("Subscription-Userinfo", "upload=1;"+strings.Repeat("x", subscription.MaxInfoHeader+1-9))
+		w.Header().Set("Support-Url", "https://t.me/"+strings.Repeat("a", subscription.MaxLinkLen+1-13))
+		w.Header().Set("Profile-Title", strings.Repeat("T", 4*subscription.MaxInfoHeader+1))
 		w.Write([]byte(twoServers))
 	})
 	if res, err := c.fetch(ctx, srv.URL); err != nil || res.UserInfo != "" || res.Support != "" || res.Title != "" {
@@ -678,16 +679,16 @@ func TestCleanTitleAndUpdateHours(t *testing.T) {
 		"p\ue000q\U000F0000r":                  "pqr",
 		"a \u00a0\u3000 b":                     "a b",
 	} {
-		if got := cleanTitle(in); got != want {
-			t.Errorf("cleanTitle(%q) = %q, want %q", in, got, want)
+		if got := subscription.CleanTitle(in); got != want {
+			t.Errorf("subscription.CleanTitle(%q) = %q, want %q", in, got, want)
 		}
 	}
 	long := strings.Repeat("я", 150)
-	if got := cleanTitle(long); got != strings.Repeat("я", maxTitleRunes) {
+	if got := subscription.CleanTitle(long); got != strings.Repeat("я", subscription.MaxTitleRunes) {
 		t.Errorf("%d runes", len([]rune(got)))
 	}
 	for in, want := range map[string]int{"12": 12, " 6 ": 6, "8760": 8760, "0": 0, "-1": 0, "abc": 0, "9999": 0, "1.5": 0, "": 0} {
-		if got := parseUpdateHours(in); got != want {
+		if got := subscription.ParseUpdateHours(in); got != want {
 			t.Errorf("%q: %d", in, got)
 		}
 	}
@@ -700,8 +701,8 @@ func TestSafeLink(t *testing.T) {
 		"HTTPS://Example.com/a b":            "",
 		"https://example.com/путь":           "https://example.com/%D0%BF%D1%83%D1%82%D1%8C",
 	} {
-		if got := safeLink(in); got != want {
-			t.Errorf("safeLink(%q) = %q, want %q", in, got, want)
+		if got := subscription.SafeLink(in); got != want {
+			t.Errorf("subscription.SafeLink(%q) = %q, want %q", in, got, want)
 		}
 	}
 	for _, bad := range []string{
@@ -709,10 +710,10 @@ func TestSafeLink(t *testing.T) {
 		`\\host\share`, `C:\x.exe`, "/relative/path", "t.me/x", "https:///path", "https://user:pw@example.com/",
 		"https://example.com/a b", `https://example.com/"x"`, "https://example.com/<x>", "https://example.com/\r\nX: y",
 		"https://example.com/\u202e", "https://example.com/{x}", "https://example.com/a|b", "https://example.com/a^b", "https://example.com/`",
-		"https://t.me/" + strings.Repeat("a", maxLinkLen), "https://example.com/\xff",
+		"https://t.me/" + strings.Repeat("a", subscription.MaxLinkLen), "https://example.com/\xff",
 	} {
-		if got := safeLink(bad); got != "" {
-			t.Errorf("safeLink(%q) = %q", bad, got)
+		if got := subscription.SafeLink(bad); got != "" {
+			t.Errorf("subscription.SafeLink(%q) = %q", bad, got)
 		}
 	}
 }

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,13 +16,13 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/lardan099/hyroute/internal/geodata"
+	"github.com/lardan099/hyroute/internal/happ"
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/socks5"
 	"github.com/lardan099/hyroute/internal/store"
-	"github.com/lardan099/hyroute/internal/subfmt"
+	"github.com/lardan099/hyroute/internal/subscription"
 )
 
 // Subscription intervals.
@@ -34,7 +33,7 @@ func validInterval(s string) bool {
 	return ok || s == "manual" || s == "startup"
 }
 
-const maxSubBody = 5 << 20
+const maxSubBody = subscription.MaxBodySize
 
 // FetchResult is a downloaded subscription.
 type FetchResult struct {
@@ -43,7 +42,7 @@ type FetchResult struct {
 	UserInfo string // subscription-userinfo header
 	// subinfo: after clean, Title is cleanTitle'd and UserInfo canonical or
 	// "". profile-update-interval in hours (0 = not sent), support-url
-	// (safeLink'ed or ""), and when it was downloaded.
+	// (subscription.SafeLink'ed or ""), and when it was downloaded.
 	UpdateHours int
 	Support     string
 	At          time.Time
@@ -159,8 +158,15 @@ func subTunnelClient(tun interface {
 // httpFetch downloads a subscription. HyRoute's own traffic is never
 // routed, so this goes straight to the subscription server (dns: through
 // directTransport, whose OwnDial registers each host it dials, a redirect's
-// too, as HyRoute's own name).
+// too, as HyRoute's own name). A happ:// link is a subscription the
+// provider encrypts for the Happ app: what it carries is downloaded,
+// while the subscription keeps the happ link itself.
 func (c *Controller) httpFetch(ctx context.Context, rawURL string) (FetchResult, error) {
+	target, err := happ.Resolve(rawURL)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	rawURL = target
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return FetchResult{}, errors.New("ссылка подписки должна начинаться с https:// (или http://)")
@@ -183,20 +189,17 @@ func (c *Controller) httpFetch(ctx context.Context, rawURL string) (FetchResult,
 	// Keep the generic response if the alternate format has no supported
 	// balancer. The existing account and device headers stay the same.
 	if u.Scheme == "https" && headers.Get("Profile-Web-Page-Url") != "" {
-		if l := ParseLinks(string(res.Body)); slices.ContainsFunc(l.Profiles, func(p hysteria.Profile) bool { return p.IsVLESS() }) {
+		if subscription.HasVLESSLinks(res.Body) {
 			compatCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			compat := req.Clone(compatCtx)
 			compat.Header.Set("User-Agent", "Happ/HyRoute-"+c.Version+" HyRoute/"+c.Version)
 			compat.Header.Set("Accept", "application/json, */*")
 			alternate, _, err := c.requestSubscription(compat, res.ViaVPN)
 			cancel()
-			if err == nil {
-				if l, err := parseSubscription(alternate.Body); err == nil &&
-					slices.ContainsFunc(l.Profiles, func(p hysteria.Profile) bool { return p.Balance != nil }) {
-					return alternate, nil
-				}
+			if err == nil && subscription.HasXrayBalancer(alternate.Body) {
+				return alternate, nil
 			}
-			if c.hasBalanceReplacement(rawURL, l.Profiles) {
+			if c.hasBalanceReplacement(rawURL, ParseLinks(string(res.Body)).Profiles) {
 				if err != nil {
 					return FetchResult{}, fmt.Errorf("не удалось загрузить конфигурацию балансировщика Xray: %w", err)
 				}
@@ -212,7 +215,11 @@ func (c *Controller) httpFetch(ctx context.Context, rawURL string) (FetchResult,
 func (c *Controller) hasBalanceReplacement(rawURL string, profiles []hysteria.Profile) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	sub := slices.IndexFunc(c.subs, func(s store.Subscription) bool { return s.URL == rawURL })
+	// rawURL is the link after happ.Resolve: a subscription saved by its
+	// happ link matches the URL decrypted out of it.
+	sub := slices.IndexFunc(c.subs, func(s store.Subscription) bool {
+		return s.URL == rawURL || happ.Matches(s.URL, rawURL)
+	})
 	if sub < 0 {
 		return false
 	}
@@ -335,16 +342,6 @@ func (c *Controller) requestSubscription(req *http.Request, preferVPN bool) (Fet
 	return res, resp.Header, nil
 }
 
-// decodeTitle handles "base64:..." titles used by common panels.
-func decodeTitle(s string) string {
-	if rest, ok := strings.CutPrefix(s, "base64:"); ok {
-		if b, err := base64.StdEncoding.DecodeString(rest); err == nil {
-			return string(b)
-		}
-	}
-	return s
-}
-
 func (c *Controller) fetch(ctx context.Context, u string) (FetchResult, error) {
 	fetch := c.httpFetch
 	if c.Fetch != nil {
@@ -358,83 +355,8 @@ func (c *Controller) fetch(ctx context.Context, u string) (FetchResult, error) {
 	return res, err
 }
 
-// maxSubServers bounds the servers taken from one subscription: each is a
-// profile kept, sealed and merged on every update while the controller
-// waits, and public aggregators list thousands.
-const maxSubServers = 3000
-
-// capServers keeps the first maxSubServers servers of l, with a warning.
-func capServers(l Links) Links {
-	if n := len(l.Profiles); n > maxSubServers {
-		l.Profiles = l.Profiles[:maxSubServers]
-		l.Warnings = append(l.Warnings, fmt.Sprintf("в подписке %d серверов: взяты первые %d", n, maxSubServers))
-	}
-	return l
-}
-
-// parseSubscription turns a body into profiles or an error that explains
-// what came instead. A list of share links (plain or base64) is the usual
-// body; Clash, sing-box and Xray configs are read too (subfmt).
 func parseSubscription(body []byte) (Links, error) {
-	l := ParseLinks(string(body))
-	if len(l.Profiles) > 0 {
-		return capServers(l), nil
-	}
-	if r, ok := subfmt.Convert(body); ok {
-		l = ParseLinks(strings.Join(r.Links, "\n"))
-		profiles := make([]hysteria.Profile, 0, len(r.Balancers)+len(l.Profiles))
-		for _, b := range r.Balancers {
-			profiles = append(profiles, hysteria.Profile{Name: b.Name, Protocol: hysteria.ProtoVLESS, Balance: &b.Balance})
-		}
-		l.Profiles = append(profiles, l.Profiles...)
-		l.Format = r.Format
-		l.Warnings = append(r.Warnings, l.Warnings...)
-		l.Errors = append(r.Errors, l.Errors...)
-		for k, v := range r.Other {
-			l.Ignored[k] += v
-		}
-		if len(l.Profiles) > 0 {
-			return capServers(l), nil
-		}
-	}
-	t := strings.TrimSpace(string(body))
-	switch {
-	case len(l.Notices) > 0:
-		// The panel says why it sent no servers: device limit, an
-		// expired account, an app it does not serve.
-		return l, fmt.Errorf("панель прислала вместо серверов сообщение: «%s»", strings.Join(l.Notices, "», «"))
-	case t == "":
-		return l, errors.New("подписка пустая")
-	case strings.HasPrefix(strings.ToLower(t), "<!doctype") || strings.HasPrefix(strings.ToLower(t), "<html"):
-		return l, errors.New("сервер вернул веб-страницу, а не подписку: проверьте ссылку")
-	case len(l.Errors) > 0:
-		// Its own links come first: the other protocols are not the issue.
-		msg := fmt.Sprintf("ни один сервер Hysteria 2 или VLESS не разобран (%d): %s", len(l.Errors), l.Errors[0])
-		if l.IgnoredTotal() > 0 {
-			msg += "; других протоколов: " + ignoredText(l.Ignored)
-		}
-		return l, errors.New(msg)
-	case l.IgnoredTotal() > 0:
-		return l, fmt.Errorf("в подписке нет серверов Hysteria 2 и VLESS, только другие протоколы (%s)", ignoredText(l.Ignored))
-	case l.Format != "":
-		return l, fmt.Errorf("в конфиге %s нет серверов", l.Format)
-	case strings.HasPrefix(t, "{") || strings.HasPrefix(t, "["):
-		return l, errors.New("JSON без серверов: HyRoute читает конфиги sing-box и Xray и списки ссылок")
-	case !strings.ContainsAny(t, "\r\n") && utf8.RuneCountInString(t) <= 200:
-		// A panel's short answer in words ("подписка истекла…") says more
-		// than any guess.
-		return l, fmt.Errorf("сервер подписки ответил текстом, а не ссылками: «%s»", t)
-	}
-	return l, errors.New("в ответе нет ссылок hysteria2://, hy2:// или vless://")
-}
-
-func ignoredText(m map[string]int) string {
-	var parts []string
-	for k, v := range m {
-		parts = append(parts, fmt.Sprintf("%s: %d", k, v))
-	}
-	slices.Sort(parts)
-	return strings.Join(parts, ", ")
+	return subscription.Parse(body)
 }
 
 // MaskURL shows only the scheme and host: path and query usually carry the
@@ -504,7 +426,7 @@ func (c *Controller) Subscriptions() []SubView {
 	for _, s := range c.subs {
 		v := SubView{Subscription: s, URLMasked: MaskURL(s.URL), Info: subInfoAt(s, now)}
 		v.URL = ""
-		v.Support = safeLink(s.Support) // subinfo: the file is user-writable
+		v.Support = subscription.SafeLink(s.Support) // subinfo: the file is user-writable
 		for _, p := range c.profiles.List {
 			if p.Source == "sub:"+s.ID {
 				v.Profiles++
@@ -935,7 +857,7 @@ func (c *Controller) applyFetched(id string, res FetchResult, rollback bool, tag
 		// The same servers again (other names, another order) keep the
 		// version a rollback returns to.
 		snapErr = c.Store.PushSnapshot(id, res.Body, func(cur []byte) bool {
-			return sameServers(ParseLinks(string(cur)).Profiles, l.Profiles)
+			return subscription.SameServers(ParseLinks(string(cur)).Profiles, l.Profiles)
 		})
 	}
 	subs := slices.Clone(c.subs)

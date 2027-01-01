@@ -1,4 +1,4 @@
-package app
+package subscription
 
 import (
 	"github.com/lardan099/hyroute/internal/hysteria"

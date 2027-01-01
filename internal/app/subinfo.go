@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,126 +17,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/lardan099/hyroute/internal/store"
+	"github.com/lardan099/hyroute/internal/subscription"
 )
 
 const (
-	maxInfoHeader  = 1024 // subscription-userinfo longer than this is ignored
-	maxLinkLen     = 2048
-	maxTitleRunes  = 100
 	lowTrafficPct  = 10 // < 10 % left → low
 	expireSoon     = 72 * time.Hour
 	staleInfo      = 48 * time.Hour // traffic alert older than this shows its date
-	maxInfoValue   = int64(1) << 62
 	unlimitedTotal = int64(1) << 50 // total ≥ 1 PiB means "no limit"
-	// msExpire: an expire at or above it is in milliseconds (some panels).
-	// In seconds it would be after the year 5138, so an expire still at or
-	// above it after the division is invalid: every date shown fits in four
-	// digits in any time zone, and the canonical form reads back the same.
-	msExpire = int64(1e11)
-	// minMsExpire: a divided expire below it (2000-01-01) was a far-future
-	// seconds value meaning "never" (such as 253402300799, 31.12.9999), not
-	// milliseconds: it is skipped rather than shown as a 1970s date.
-	minMsExpire = int64(946684800)
+	maxInfoValue   = subscription.MaxInfoValue
+	msExpire       = subscription.MillisecondsExpire
 )
-
-// userInfo is a parsed subscription-userinfo header.
-type userInfo struct {
-	Upload, Download, Total, Expire             int64
-	HasUpload, HasDownload, HasTotal, HasExpire bool
-}
-
-// parseUserInfo reads "upload=1; download=2; total=3; expire=4". Separators
-// ';' or ','; keys case-insensitive, surrounding spaces ignored; values are
-// non-negative integers (a float such as "1.5e9" or "1712345678.0" is
-// truncated); the first valid occurrence of a key wins; unknown keys, empty,
-// negative, non-finite or > maxInfoValue values are skipped. expire ≥ 1e11
-// is milliseconds; an expire still ≥ 1e11 after that, or before 2000 (a
-// far-future seconds value), is skipped. ok is false
-// when s is longer than maxInfoHeader or no key was recognised.
-func parseUserInfo(s string) (u userInfo, ok bool) {
-	if len(s) > maxInfoHeader {
-		return userInfo{}, false
-	}
-	for part := range strings.FieldsFuncSeq(s, func(r rune) bool { return r == ';' || r == ',' }) {
-		k, v, found := strings.Cut(part, "=")
-		if !found {
-			continue
-		}
-		n, valid := infoValue(strings.TrimSpace(v))
-		if !valid {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "upload":
-			if !u.HasUpload {
-				u.Upload, u.HasUpload = n, true
-			}
-		case "download":
-			if !u.HasDownload {
-				u.Download, u.HasDownload = n, true
-			}
-		case "total":
-			if !u.HasTotal {
-				u.Total, u.HasTotal = n, true
-			}
-		case "expire":
-			if n >= msExpire {
-				n /= 1000
-				if n < minMsExpire {
-					continue
-				}
-			}
-			if !u.HasExpire && n < msExpire {
-				u.Expire, u.HasExpire = n, true
-			}
-		}
-	}
-	return u, u.HasUpload || u.HasDownload || u.HasTotal || u.HasExpire
-}
-
-// infoValue reads one value: an integer in [0, maxInfoValue], or a finite
-// float in that range, truncated.
-func infoValue(v string) (int64, bool) {
-	if v == "" {
-		return 0, false
-	}
-	if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-		return n, n >= 0 && n <= maxInfoValue
-	}
-	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || math.IsNaN(f) || f < 0 || f > float64(maxInfoValue) {
-		return 0, false
-	}
-	n := int64(f)
-	return n, n >= 0 && n <= maxInfoValue
-}
-
-// String is the canonical form stored in Subscription.UserInfo (v1.0.0's
-// trafficText reads it): "upload=…; download=…; total=…; expire=…", present
-// keys only, in this order. The raw total is kept (≥ 1 PiB is interpreted
-// as unlimited only in the view).
-func (u userInfo) String() string {
-	var parts []string
-	add := func(has bool, k string, v int64) {
-		if has {
-			parts = append(parts, k+"="+strconv.FormatInt(v, 10))
-		}
-	}
-	add(u.HasUpload, "upload", u.Upload)
-	add(u.HasDownload, "download", u.Download)
-	add(u.HasTotal, "total", u.Total)
-	add(u.HasExpire, "expire", u.Expire)
-	return strings.Join(parts, "; ")
-}
-
-// normalizeUserInfo returns the canonical form of a header, or "".
-func normalizeUserInfo(raw string) string {
-	u, ok := parseUserInfo(raw)
-	if !ok {
-		return ""
-	}
-	return u.String()
-}
 
 // SubInfo is a subscription's traffic and term for the UI.
 type SubInfo struct {
@@ -171,7 +61,7 @@ type SubInfo struct {
 // are (restored from a backup made without infoAt): the UI then omits the
 // "as of" part and traffic reasons raise no alert.
 func subInfoAt(s store.Subscription, now time.Time) *SubInfo {
-	u, ok := parseUserInfo(s.UserInfo)
+	u, ok := subscription.ParseUserInfo(s.UserInfo)
 	if !ok {
 		return nil
 	}
@@ -200,7 +90,7 @@ func worse(a, b string) string {
 // in [0,100], levels in {"",low,out}, whatever u holds. JS numbers lose
 // precision above 2^53, so the UI uses usedPct/upDown and the Go-made
 // texts, never arithmetic on the raw byte counts.
-func newSubInfo(u userInfo, at, now time.Time) *SubInfo {
+func newSubInfo(u subscription.UserInfo, at, now time.Time) *SubInfo {
 	// u may come from anywhere (tests, a future caller): the parser's
 	// bounds again.
 	bound := func(v int64, has *bool) int64 {
@@ -481,74 +371,14 @@ func subDiagSuffix(v SubView) string {
 	return s
 }
 
-// cleanTitle drops control characters (whitespace ones become spaces),
-// format characters (bidi embeddings, overrides and isolates, marks,
-// zero-width characters, BOM, soft hyphen…) and private-use characters;
-// drops invalid UTF-8; collapses runs of spaces, trims and caps at
-// maxTitleRunes. The title becomes the default subscription name, shown on
-// Home, in the nav, diagnostics, the CLI and «Правила текстом» exports, so
-// it must not reorder or hide surrounding text.
-func cleanTitle(s string) string {
-	var b strings.Builder
-	n, space := 0, false
-	for _, r := range strings.ToValidUTF8(s, "") {
-		if unicode.IsSpace(r) {
-			space = b.Len() > 0
-			continue
-		}
-		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co) || r == utf8.RuneError {
-			continue
-		}
-		if n >= maxTitleRunes {
-			break
-		}
-		if space {
-			b.WriteByte(' ')
-			n++
-			space = false
-			if n >= maxTitleRunes {
-				break
-			}
-		}
-		b.WriteRune(r)
-		n++
-	}
-	return strings.TrimSpace(b.String())
-}
-
-// parseUpdateHours reads profile-update-interval (whole hours 1..8760; 0
-// otherwise).
-func parseUpdateHours(s string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n < 1 || n > 8760 {
-		return 0
-	}
-	return n
-}
-
-// panelHeaders reads the panel's headers of a 200 answer. Each raw value
-// longer than its bound is dropped before any processing (the title is
-// bounded before decoding); clean then normalises them.
 func panelHeaders(h http.Header) FetchResult {
-	var r FetchResult
-	if t := h.Get("Profile-Title"); len(t) <= 4*maxInfoHeader {
-		r.Title = decodeTitle(t)
-	}
-	if u := h.Get("Subscription-Userinfo"); len(u) <= maxInfoHeader {
-		r.UserInfo = u
-	}
-	if u := h.Get("Profile-Update-Interval"); len(u) <= 16 {
-		r.UpdateHours = parseUpdateHours(u)
-	}
-	if u := h.Get("Support-Url"); len(u) <= maxLinkLen {
-		r.Support = u
-	}
-	return r
+	info := subscription.ReadPanelHeaders(h)
+	return FetchResult{Title: info.Title, UserInfo: info.UserInfo, UpdateHours: info.UpdateHours, Support: info.Support}
 }
 
 // fetchedInfo is the view of a download's figures (nil: none).
 func fetchedInfo(res FetchResult) *SubInfo {
-	u, ok := parseUserInfo(res.UserInfo)
+	u, ok := subscription.ParseUserInfo(res.UserInfo)
 	if !ok {
 		return nil
 	}
@@ -567,40 +397,11 @@ func previewInfoErr(err error, res FetchResult) error {
 	return err
 }
 
-// clean normalises a download's panel data (both httpFetch and the test
-// Fetch go through it, in Controller.fetch).
+// clean normalises the provider data from HTTP and injected fetchers.
 func (r FetchResult) clean() FetchResult {
-	r.Title = cleanTitle(r.Title)
-	r.UserInfo = normalizeUserInfo(r.UserInfo)
-	if r.UpdateHours < 1 || r.UpdateHours > 8760 {
-		r.UpdateHours = 0
-	}
-	r.Support = safeLink(r.Support)
+	info := (subscription.PanelInfo{Title: r.Title, UserInfo: r.UserInfo, UpdateHours: r.UpdateHours, Support: r.Support}).Clean()
+	r.Title, r.UserInfo, r.UpdateHours, r.Support = info.Title, info.UserInfo, info.UpdateHours, info.Support
 	return r
-}
-
-// safeLink returns the canonical form of a panel link that may be shown and
-// opened: an absolute http(s) URL with a host, no user info, at most
-// maxLinkLen bytes, no whitespace, control or format characters or any of
-// `"<>\^`{|}`. "" otherwise. It re-serialises through url.URL.String().
-func safeLink(raw string) string {
-	if raw == "" || len(raw) > maxLinkLen || !utf8.ValidString(raw) {
-		return ""
-	}
-	for _, r := range raw {
-		if unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co) || strings.ContainsRune("\"<>\\^`{|}", r) {
-			return ""
-		}
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Opaque != "" || u.User != nil || u.Hostname() == "" {
-		return ""
-	}
-	out := u.String()
-	if len(out) > maxLinkLen {
-		return ""
-	}
-	return out
 }
 
 // SupportLink returns the support link the panel of subscription id sent,
@@ -620,7 +421,7 @@ func (c *Controller) SupportLink(id string) (string, error) {
 	case raw == "":
 		return "", errors.New("сервис не указал ссылку на поддержку")
 	}
-	u := safeLink(raw)
+	u := subscription.SafeLink(raw)
 	if u == "" {
 		return "", errors.New("ссылка сервиса небезопасна, HyRoute её не откроет")
 	}

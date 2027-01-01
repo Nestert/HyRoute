@@ -107,7 +107,7 @@ func (r *compiled) mayBase(sub Subject) bool {
 	if len(r.ports) > 0 && sub.Dst.IsValid() && sub.Dst.Port() != 0 && !matchPort(r.ports, sub.Dst.Port()) {
 		return false
 	}
-	if r.hasApp() && (sub.Proc == nil || !r.matchApp(sub.Proc)) {
+	if !r.matchApp(sub) {
 		return false
 	}
 	return true

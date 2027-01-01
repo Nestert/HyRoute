@@ -135,7 +135,7 @@
           link = '';
         }
         if (r.errors.length) error = `Не все ссылки подошли: ${r.errors.map(hide).join('; ')}`;
-      } else if (/^https?:\/\//i.test(t)) {
+      } else if (/^(https?|happ):\/\//i.test(t)) {
         const pv = await api.PreviewSubscription(t);
         if (pv.count === 0) {
           error = pv.ignoredTotal
@@ -150,7 +150,7 @@
       } else if (otherProto.test(t)) {
         error = 'Это ссылка другого вида VPN. HyRoute работает с Hysteria 2, VLESS и AmneziaWG: попросите у вашего VPN-сервиса ссылку, которая начинается с hysteria2:// или vless://, ключ vpn://, конфиг AmneziaWG или ссылку подписки.';
       } else {
-        error = 'Это не похоже на ссылку. Ссылка сервера начинается с hysteria2://, hy2:// или vless://, ключ Amnezia — с vpn://, конфиг AmneziaWG — со строки [Interface], ссылка подписки — с https://. Скопируйте её целиком.';
+        error = 'Это не похоже на ссылку. Ссылка сервера начинается с hysteria2://, hy2:// или vless://, ключ Amnezia — с vpn://, конфиг AmneziaWG — со строки [Interface], ссылка подписки — с https:// или happ://. Скопируйте её целиком.';
       }
       ui.profiles = await api.Profiles();
     } catch (e) {
@@ -410,7 +410,7 @@
       <ul class="kinds">
         <li><b>Ссылка на сервер</b> начинается с <code>hysteria2://</code>, <code>hy2://</code> или <code>vless://</code>.</li>
         <li><b>Ключ Amnezia</b> начинается с <code>vpn://</code>, а <b>конфиг AmneziaWG или WireGuard</b> с <code>[Interface]</code>.</li>
-        <li><b>Ссылка на подписку</b> начинается с <code>https://</code>. HyRoute сам обновит список серверов.</li>
+        <li><b>Ссылка на подписку</b> начинается с <code>https://</code> или <code>happ://</code>. HyRoute сам обновит список серверов.</li>
       </ul>
       <p>
         Нажмите «Вставить из буфера» или выберите поле и нажмите
@@ -419,7 +419,7 @@
       <textarea
         rows="3"
         class:masked={ui.privacy}
-        placeholder="hysteria2://…, vless://…, vpn://…, [Interface]…  или  https://…"
+        placeholder="hysteria2://…, vless://…, vpn://…, [Interface]…  или  https://…, happ://…"
         bind:value={link}
         onkeydown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), addLink())}
       ></textarea>

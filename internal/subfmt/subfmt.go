@@ -46,16 +46,18 @@ func (r *Result) other(t string) {
 // Convert reads body as Clash, sing-box or Xray. ok is false when it is
 // none of them (a list of links, a web page …).
 func Convert(body []byte) (Result, bool) {
-	body = bytes.TrimPrefix(bytes.TrimSpace(body), []byte("\ufeff"))
+	body = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(body), []byte("\ufeff")))
 	r := Result{Other: map[string]int{}, Links: []string{}, Warnings: []string{}, Errors: []string{}}
 	if len(body) == 0 {
 		return r, false
 	}
 	switch body[0] {
 	case '{', '[':
-		return r, r.json(body)
+		ok := r.json(body)
+		return r, ok
 	}
-	return r, r.clash(body)
+	ok := r.clash(body)
+	return r, ok
 }
 
 // ---- JSON: sing-box and Xray ----
@@ -532,9 +534,13 @@ func firstNonEmpty(v ...string) string {
 
 func (r *Result) clash(body []byte) bool {
 	var cfg struct {
-		Proxies []map[string]any `yaml:"proxies"`
+		Proxies        []map[string]any `yaml:"proxies"`
+		ProxyGroups    yaml.Node        `yaml:"proxy-groups"`
+		ProxyProviders yaml.Node        `yaml:"proxy-providers"`
+		Rules          yaml.Node        `yaml:"rules"`
 	}
-	if yaml.Unmarshal(body, &cfg) != nil || cfg.Proxies == nil {
+	if yaml.Unmarshal(body, &cfg) != nil ||
+		(cfg.Proxies == nil && cfg.ProxyGroups.IsZero() && cfg.ProxyProviders.IsZero() && cfg.Rules.IsZero()) {
 		return false
 	}
 	r.Format = "Clash"

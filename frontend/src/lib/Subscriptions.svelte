@@ -343,14 +343,14 @@
   <section class="card">
     <h2>Добавить подписку</h2>
     <p class="muted small">
-      Ссылка подписки от вашего VPN-сервиса (вида <code>https://…/sub/…</code>). HyRoute сам заберёт из неё все серверы
+      Ссылка подписки от вашего VPN-сервиса (вида <code>https://…/sub/…</code>). Зашифрованную ссылку приложения Happ (<code>happ://…</code>) HyRoute расшифрует сам. HyRoute сам заберёт из неё все серверы
       Hysteria 2 и VLESS (список ссылок, а также конфиги Clash, sing-box и Xray) и будет обновлять их. Ссылка хранится зашифрованной и в логах не показывается.
     </p>
     <div class="row">
       <input
         class="grow mono"
         type={ui.privacy ? 'password' : 'text'}
-        placeholder="https://example.com/sub/…"
+        placeholder="https://example.com/sub/… или happ://…"
         bind:value={url}
         onkeydown={(e) => e.key === 'Enter' && url.trim() && check()}
       />

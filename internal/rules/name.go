@@ -15,7 +15,7 @@ type NameCond uint8
 
 const (
 	CondProto NameCond = 1 << iota // tcp/udp, and ports: never known for a name
-	CondApp                        // programs: unknown when sub.Proc == nil
+	CondApp                        // the application is unknown
 	CondAddr                       // the rule can match only through its address items (IP, network, geoip:)
 )
 
@@ -36,7 +36,7 @@ type NameResult struct {
 
 // EvaluateName decides for a name alone, e.g. a DNS query. The protocol,
 // the port and the address are unknown; the program is unknown when
-// sub.Proc is nil (the Windows DNS client asks for everyone). A rule whose
+// neither a process nor a package is known. A rule whose
 // known parts match and that has no unknown part wins. A rule with an
 // unknown part is listed in Alt when its known parts match and it has
 // either a site item that matches the name or address items (CondAddr).
@@ -49,9 +49,9 @@ func (s *Set) EvaluateName(sub Subject, domain string, src DomainSource) NameRes
 		r := &s.rules[i]
 		var cond NameCond
 		if r.hasApp() {
-			if sub.Proc == nil {
+			if sub.Proc == nil && sub.AppPackage == "" {
 				cond |= CondApp
-			} else if !r.matchApp(sub.Proc) {
+			} else if !r.matchApp(sub) {
 				continue
 			}
 		}

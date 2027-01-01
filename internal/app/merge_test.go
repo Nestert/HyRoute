@@ -8,6 +8,7 @@ import (
 
 	"github.com/lardan099/hyroute/internal/awg"
 	"github.com/lardan099/hyroute/internal/hysteria"
+	"github.com/lardan099/hyroute/internal/subscription"
 	"github.com/lardan099/hyroute/internal/vless"
 )
 
@@ -123,7 +124,7 @@ func TestMergeOldPortSpecs(t *testing.T) {
 	for i, x := range list {
 		manual := saved[i]
 		manual.Source = ""
-		if connKey(manual) != connKey(x) || endpointKey(manual) != endpointKey(x) {
+		if connKey(manual) != connKey(x) || subscription.EndpointKey(manual) != subscription.EndpointKey(x) {
 			t.Errorf("%s: %q and %q are different servers", oldPortLinks[i].link, manual.Ports, x.Ports)
 		}
 	}
@@ -291,17 +292,5 @@ func TestMergeKeepsLocalSettingsVLESS(t *testing.T) {
 	list, _ = mergeSubscription([]hysteria.Profile{hy}, src, []hysteria.Profile{fresh}, none, newID)
 	if x := list[0]; x.ID != "y" || !x.IsVLESS() || x.Bandwidth.Up != "" || x.Validate() != nil {
 		t.Fatalf("%+v %v", x, x.Validate())
-	}
-}
-
-// A subscription of thousands keeps its first maxSubServers, with a
-// warning: each server is a profile merged and sealed on every update.
-func TestSubscriptionServerCap(t *testing.T) {
-	l := capServers(Links{Profiles: make([]hysteria.Profile, maxSubServers+5)})
-	if len(l.Profiles) != maxSubServers || len(l.Warnings) != 1 {
-		t.Fatalf("%d servers, %q", len(l.Profiles), l.Warnings)
-	}
-	if l := capServers(Links{Profiles: make([]hysteria.Profile, 3)}); len(l.Profiles) != 3 || len(l.Warnings) != 0 {
-		t.Fatalf("%d servers, %q", len(l.Profiles), l.Warnings)
 	}
 }
