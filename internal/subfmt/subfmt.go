@@ -26,6 +26,7 @@ type Result struct {
 	Links []string
 	// Balancers are Xray configs whose catch-all rule selects VLESS nodes.
 	Balancers []XrayBalancer
+	Paths     []XrayPath
 	// Other counts the servers of other protocols by type ("vmess",
 	// "trojan", …).
 	Other map[string]int
@@ -72,6 +73,8 @@ func (r *Result) json(body []byte) bool {
 		list = []json.RawMessage{body}
 	}
 	found := false
+	// Bound expansion when many exits share a large dialer.
+	pathBudget := 16 << 20
 	for _, raw := range list {
 		var cfg struct {
 			Remarks   string            `json:"remarks"`
@@ -82,6 +85,12 @@ func (r *Result) json(body []byte) bool {
 		}
 		found = true
 		if r.xrayBalancer(cfg.Remarks, raw, cfg.Outbounds) {
+			if r.Format == "" {
+				r.Format = "Xray"
+			}
+			continue
+		}
+		if r.xrayPaths(cfg.Remarks, cfg.Outbounds, &pathBudget) {
 			if r.Format == "" {
 				r.Format = "Xray"
 			}
@@ -284,8 +293,21 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 		}
 		return
 	}
+	r.xrayOutbound("vless", name, raw, nil)
+}
+
+// xrayOutbound decodes the common transport once. A path node stays typed
+// instead of being flattened into a share link.
+func (r *Result) xrayOutbound(protocol, name string, raw json.RawMessage, node *vless.Node) {
 	var o struct {
 		Settings struct {
+			Password, Method, Security string
+			AlterID                    int
+			Servers                    []struct {
+				Address          string
+				Port             int
+				Method, Password string
+			}
 			Address    string `json:"address"`
 			Port       int    `json:"port"`
 			ID         string `json:"id"`
@@ -295,6 +317,8 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 				Address string `json:"address"`
 				Port    int    `json:"port"`
 				Users   []struct {
+					AlterID    int
+					Security   string
 					ID         string `json:"id"`
 					Flow       string `json:"flow"`
 					Encryption string `json:"encryption"`
@@ -305,13 +329,14 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 			Network  string `json:"network"`
 			Security string `json:"security"`
 			TLS      struct {
-				ServerName    string   `json:"serverName"`
-				Fingerprint   string   `json:"fingerprint"`
-				ALPN          []string `json:"alpn"`
-				ECH           string   `json:"echConfigList"`
-				Pin           string   `json:"pinnedPeerCertSha256"`
-				VerifyName    string   `json:"verifyPeerCertByName"`
-				AllowInsecure bool     `json:"allowInsecure"`
+				MinVersion, MaxVersion, CipherSuites string
+				ServerName                           string   `json:"serverName"`
+				Fingerprint                          string   `json:"fingerprint"`
+				ALPN                                 []string `json:"alpn"`
+				ECH                                  string   `json:"echConfigList"`
+				Pin                                  string   `json:"pinnedPeerCertSha256"`
+				VerifyName                           string   `json:"verifyPeerCertByName"`
+				AllowInsecure                        bool     `json:"allowInsecure"`
 			} `json:"tlsSettings"`
 			Reality struct {
 				ServerName    string `json:"serverName"`
@@ -351,6 +376,10 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 		return
 	}
 	st := o.Settings
+	if node != nil && (len(st.Vnext) > 1 || len(st.Servers) > 1 || len(st.Vnext) == 1 && len(st.Vnext[0].Users) != 1) {
+		r.fail(name, fmt.Errorf("для узла цепочки нужен один сервер и один пользователь"))
+		return
+	}
 	host, port := st.Address, st.Port
 	s := vless.Settings{ID: st.ID, Flow: st.Flow, Encryption: st.Encryption}
 	if len(st.Vnext) > 0 {
@@ -358,6 +387,33 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 		host, port = v.Address, v.Port
 		if len(v.Users) > 0 {
 			s.ID, s.Flow, s.Encryption = v.Users[0].ID, v.Users[0].Flow, v.Users[0].Encryption
+		}
+	}
+	if node != nil {
+		switch protocol {
+		case "vmess":
+			if len(st.Vnext) == 0 {
+				node.Method = firstNonEmpty(st.Security, "auto")
+				if st.AlterID == 0 {
+					break
+				}
+			}
+			if len(st.Vnext) != 1 || st.Vnext[0].Users[0].AlterID != 0 {
+				r.fail(name, fmt.Errorf("в цепочке поддерживается VMess с alterId 0"))
+				return
+			}
+			node.Method = firstNonEmpty(st.Vnext[0].Users[0].Security, "auto")
+		case "shadowsocks", "trojan":
+			if len(st.Servers) == 0 && st.Password != "" {
+				s.ID, node.Method = st.Password, st.Method
+				break
+			}
+			if len(st.Servers) != 1 {
+				r.fail(name, fmt.Errorf("для выхода цепочки нужен один сервер"))
+				return
+			}
+			server := st.Servers[0]
+			host, port, s.ID, node.Method = server.Address, server.Port, server.Password, server.Method
 		}
 	}
 	ss := o.Stream
@@ -368,6 +424,7 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 	switch s.Security {
 	case "tls":
 		t := ss.TLS
+		s.TLSMin, s.TLSMax, s.CipherSuites = t.MinVersion, t.MaxVersion, t.CipherSuites
 		s.SNI, s.Fingerprint, s.ALPN, s.ECH, s.PinSHA256, s.VerifyName = t.ServerName, t.Fingerprint, strings.Join(t.ALPN, ","), t.ECH, t.Pin, t.VerifyName
 		if t.AllowInsecure {
 			r.warn(name, "allowInsecure: Xray проверяет сертификат всегда")
@@ -425,8 +482,22 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 			s.Host = strings.Join(h.Header.Request.Headers["Host"], ",")
 		}
 	}
+	if node != nil {
+		delete(ss.Sockopt, "dialerProxy")
+	}
 	if len(ss.Sockopt) > 0 {
-		r.warn(name, "sockopt (цепочки, fragment и т. п.) не переносится")
+		for k := range ss.Sockopt {
+			switch k {
+			case "tcpFastOpen", "tcpNoDelay", "tcpKeepAliveIdle", "tcpKeepAliveInterval", "tcpUserTimeout":
+			default:
+				r.warn(name, "sockopt: «"+k+"» не переносится")
+				delete(ss.Sockopt, k)
+			}
+		}
+		if len(ss.Sockopt) > 0 {
+			raw, _ := json.Marshal(ss.Sockopt)
+			s.Sockopt = string(raw)
+		}
 	}
 	if len(ss.FinalMask) > 0 && string(ss.FinalMask) != "null" {
 		if fragment, err := vless.ParseTCPFragment(ss.FinalMask); err == nil && vless.NormalizeNetwork(s.Network) != "kcp" {
@@ -437,6 +508,14 @@ func (r *Result) xray(protocol, name string, raw json.RawMessage) {
 	}
 	if o.Mux != nil && o.Mux.Enabled {
 		r.warn(name, "mux не переносится")
+	}
+	if node != nil {
+		s.Network = vless.NormalizeNetwork(s.Network)
+		if s.Encryption == "none" {
+			s.Encryption = ""
+		}
+		node.Protocol, node.Host, node.Port, node.Settings = protocol, host, port, s
+		return
 	}
 	r.vlessLink(name, host, port, s)
 }
@@ -467,15 +546,23 @@ func xhttpFields(m map[string]json.RawMessage) (path, host, mode, extra string, 
 		return s
 	}
 	path, host, mode = str("path"), str("host"), str("mode")
-	if mode == "auto" {
-		mode = ""
-	}
 	rest := map[string]json.RawMessage{}
 	if e, ok := m["extra"]; ok {
 		if err := json.Unmarshal(e, &rest); err != nil {
 			return "", "", "", "", fmt.Errorf("xhttp extra: нужен JSON-объект")
 		}
 		delete(m, "extra")
+		// Some panels duplicate the transport mode in extra or only
+		// specify it there. The outer mode, including auto, wins.
+		if inner, ok := rest["mode"]; ok {
+			if mode == "" && json.Unmarshal(inner, &mode) != nil {
+				return "", "", "", "", fmt.Errorf("xhttp extra.mode: нужна строка")
+			}
+			delete(rest, "mode")
+		}
+	}
+	if mode == "auto" {
+		mode = ""
 	}
 	for k, v := range m {
 		rest[k] = v

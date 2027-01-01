@@ -234,7 +234,7 @@
     const notes = [...pv.warnings, ...pv.errors];
     if (notes.length) {
       const more = notes.length > 8 ? `\n… и ещё ${notes.length - 8}` : '';
-      const found = `Найдено ${pv.count} ${plural(pv.count, 'Hysteria-профиль', 'Hysteria-профиля', 'Hysteria-профилей')}.`;
+      const found = `Найдено ${pv.count} ${plural(pv.count, 'профиль', 'профиля', 'профилей')}.`;
       if (!confirm(`${found}\n\n${notes.slice(0, 8).map(hide).join('\n')}${more}\n\nСменить ссылку подписки «${hide(s.name)}»?`)) return;
     }
     const ok = await edit(s, { token: pv.token });
@@ -359,7 +359,7 @@
     {#if shown}
       <div class="preview">
         <div class="big">
-          Найдено {shown.count} {plural(shown.count, 'Hysteria-профиль', 'Hysteria-профиля', 'Hysteria-профилей')}{#if shown.ignoredTotal},
+          Найдено {shown.count} {plural(shown.count, 'профиль', 'профиля', 'профилей')}{#if shown.ignoredTotal},
             {shown.ignoredTotal} {plural(shown.ignoredTotal, 'запись', 'записи', 'записей')} других протоколов {plural(shown.ignoredTotal, 'проигнорирована', 'проигнорированы', 'проигнорированы')}
             <span class="muted">({ignoredText(shown.ignored)})</span>{/if}.
         </div>

@@ -199,8 +199,8 @@ func (p *Profile) BalanceIDs() []string {
 	if p.Balance == nil {
 		return nil
 	}
-	ids := make([]string, len(p.Balance.Nodes))
-	for i, n := range p.Balance.Nodes {
+	ids := make([]string, len(p.Balance.AllNodes()))
+	for i, n := range p.Balance.AllNodes() {
 		ids[i] = n.Settings.ID
 	}
 	return ids
@@ -213,11 +213,16 @@ func (p *Profile) SetBalanceIDs(ids []string) {
 		return
 	}
 	b := *p.Balance
-	b.Nodes = slices.Clone(b.Nodes)
-	for i := range b.Nodes {
-		b.Nodes[i].Settings.ID = ""
+	nodes := slices.Clone(b.AllNodes())
+	if len(b.Chain) > 0 {
+		b.Chain = nodes
+	} else {
+		b.Nodes = nodes
+	}
+	for i := range nodes {
+		nodes[i].Settings.ID = ""
 		if i < len(ids) {
-			b.Nodes[i].Settings.ID = ids[i]
+			nodes[i].Settings.ID = ids[i]
 		}
 	}
 	p.Balance = &b

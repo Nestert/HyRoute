@@ -9,6 +9,7 @@ import (
 
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/subfmt"
+	"github.com/lardan099/hyroute/internal/vless"
 )
 
 // MaxBodySize is the maximum size of a downloaded subscription body.
@@ -56,11 +57,18 @@ func Parse(body []byte) (Links, error) {
 	if r, ok := subfmt.Convert(body); ok {
 		// The document's routes and inbounds are not links to import.
 		l = ParseLinks(strings.Join(r.Links, "\n"))
-		profiles := make([]hysteria.Profile, 0, len(r.Balancers)+len(l.Profiles))
+		profiles := make([]hysteria.Profile, 0, len(r.Balancers)+len(r.Paths)+len(l.Profiles))
 		for _, b := range r.Balancers {
 			profiles = append(profiles, hysteria.Profile{Name: b.Name, Protocol: hysteria.ProtoVLESS, Balance: &b.Balance})
 		}
-		l.Profiles = append(profiles, l.Profiles...)
+		start := 0
+		for _, p := range r.Paths {
+			end := min(p.LinkIndex, len(l.Profiles))
+			profiles = append(profiles, l.Profiles[start:end]...)
+			profiles = append(profiles, hysteria.Profile{Name: p.Name, Protocol: hysteria.ProtoVLESS, Balance: &vless.Balance{Chain: p.Chain}})
+			start = end
+		}
+		l.Profiles = append(profiles, l.Profiles[start:]...)
 		l.Format = r.Format
 		l.Warnings = append(r.Warnings, l.Warnings...)
 		l.Errors = append(r.Errors, l.Errors...)

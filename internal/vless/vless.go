@@ -56,15 +56,20 @@ type Settings struct {
 	// header. Host and Path: ws, httpupgrade, xhttp, the raw HTTP header.
 	// Mode: grpc "gun" or "multi", xhttp "auto", "packet-up", "stream-up"
 	// or "stream-one". Extra: xhttp's extra settings (a JSON object).
-	HeaderType  string      `json:"headerType,omitempty"`
-	Host        string      `json:"host,omitempty"`
-	Path        string      `json:"path,omitempty"`
-	ServiceName string      `json:"serviceName,omitempty"`
-	Authority   string      `json:"authority,omitempty"`
-	Mode        string      `json:"mode,omitempty"`
-	Extra       string      `json:"extra,omitempty"`
-	Seed        string      `json:"seed,omitempty"` // mKCP
-	TCPFragment TCPFragment `json:"tcpFragment,omitzero"`
+	HeaderType  string `json:"headerType,omitempty"`
+	Host        string `json:"host,omitempty"`
+	Path        string `json:"path,omitempty"`
+	ServiceName string `json:"serviceName,omitempty"`
+	Authority   string `json:"authority,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	Extra       string `json:"extra,omitempty"`
+	Seed        string `json:"seed,omitempty"` // mKCP
+	// Only the connection-specific subset allowed by ParseSocketOptions.
+	Sockopt      string      `json:"sockopt,omitempty"`
+	TLSMin       string      `json:"tlsMin,omitempty"`
+	TLSMax       string      `json:"tlsMax,omitempty"`
+	CipherSuites string      `json:"cipherSuites,omitempty"`
+	TCPFragment  TCPFragment `json:"tcpFragment,omitzero"`
 }
 
 // Transports and securities HyRoute runs.
@@ -101,6 +106,17 @@ func NormalizeNetwork(n string) string {
 func (s *Settings) Validate() error {
 	if err := ValidID(s.ID); err != nil {
 		return err
+	}
+	if _, err := ParseSocketOptions(s.Sockopt); err != nil {
+		return err
+	}
+	for _, v := range []string{s.TLSMin, s.TLSMax} {
+		if v != "" && v != "1.2" && v != "1.3" {
+			return errors.New("поддерживаются версии TLS 1.2 и 1.3")
+		}
+	}
+	if len(s.CipherSuites) > 2048 || strings.ContainsAny(s.CipherSuites, "\r\n\x00") {
+		return errors.New("некорректный список шифров TLS")
 	}
 	if err := s.TCPFragment.Validate(); err != nil {
 		return err

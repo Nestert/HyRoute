@@ -456,7 +456,8 @@
               <span class="badge warn-b" title="Тот же адрес, пароль и настройки, что у «{hide(p.duplicateOf)}» из подписки «{hide(p.duplicateSub)}»: та копия обновляется вместе с подпиской">есть в подписке «{hide(p.duplicateSub)}»</span>
               <button class="link small" onclick={() => removeCopy(p)}>Удалить копию</button>
             {:else if p.duplicateOf}<span class="badge warn-b" title="Тот же адрес, пароль и настройки, что у «{hide(p.duplicateOf)}»: копию можно удалить">дубль «{hide(p.duplicateOf)}»</span>{/if}
-            {#if p.protocol === 'vless'}<span class="badge" title="VLESS через Xray">VLESS · {p.transport}</span>{/if}
+            {#if p.chain}<span class="badge" title="Порядок от входа к выходу">Цепочка · {p.transport}</span>{/if}
+            {#if p.protocol === 'vless' && !p.chain}<span class="badge" title="VLESS через Xray">VLESS · {p.transport}</span>{/if}
             {#if p.protocol === 'awg'}<span class="badge" title={p.transport ? 'AmneziaWG без обфускации: обычный WireGuard' : 'AmneziaWG'}>{p.transport || 'AmneziaWG'}</span>{/if}
             {#if p.flow}<span class="badge" title={p.flow}>Vision</span>{/if}
             {#if p.obfs}<span class="badge">{p.obfs}</span>{/if}

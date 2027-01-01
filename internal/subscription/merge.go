@@ -51,6 +51,11 @@ func SameServers(a, b []hysteria.Profile) bool {
 // EndpointKey is host and port set (see ConnectionKey).
 func EndpointKey(p hysteria.Profile) string {
 	if p.Balance != nil {
+		// Migrate the old, flattened VLESS exit in place so referenced
+		// profile IDs survive the first refresh after upgrading.
+		if path := p.Balance.Chain; len(path) > 0 && path[0].Protocol == "vless" {
+			return fmt.Sprintf("%s:%d", strings.ToLower(path[0].Host), path[0].Port)
+		}
 		return "xray-balance:" + p.Name
 	}
 	return strings.ToLower(p.Host) + ":" + hysteria.NormalizePorts(p.Ports)
@@ -83,11 +88,21 @@ func Merge(list []hysteria.Profile, source string, fresh []hysteria.Profile, kee
 		insertAt = len(rest)
 	}
 
+	// A provider may expose multiple named Xray modes backed by the same
+	// endpoint. Keep each name and match it before comparing just the wire
+	// settings, so a reordered list cannot swap the user's rules.
+	namedKey := func(p hysteria.Profile) string {
+		key := ConnectionKey(p)
+		if p.IsVLESS() {
+			key += "\x00" + p.Name
+		}
+		return key
+	}
 	// Drop exact duplicates inside the new list.
 	seen := map[string]bool{}
 	var uniq []hysteria.Profile
 	for _, p := range fresh {
-		if k := ConnectionKey(p); !seen[k] {
+		if k := namedKey(p); !seen[k] {
 			seen[k] = true
 			uniq = append(uniq, p)
 		}
@@ -99,7 +114,7 @@ func Merge(list []hysteria.Profile, source string, fresh []hysteria.Profile, kee
 		match[i] = -1
 	}
 	used := make([]bool, len(old))
-	keys := []func(hysteria.Profile) string{ConnectionKey, EndpointKey, func(p hysteria.Profile) string { return p.Name }}
+	keys := []func(hysteria.Profile) string{namedKey, ConnectionKey, EndpointKey, func(p hysteria.Profile) string { return p.Name }}
 	for _, key := range keys {
 		// The old profiles not matched yet by their key, in list order:
 		// each key is built once (a link per profile), not once per pair.

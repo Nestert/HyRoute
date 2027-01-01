@@ -12,6 +12,9 @@ import (
 // Balance is a selectable Xray leastLoad profile. Only the outbound
 // parameters HyRoute supports are imported from a subscription.
 type Balance struct {
+	// Chain and Nodes are mutually exclusive. Older versions see an empty
+	// balancer and reject a chain instead of dialing its exit directly.
+	Chain           []Node        `json:"chain,omitempty"`
 	Nodes           []Node        `json:"nodes"`
 	MaxRTT          time.Duration `json:"maxRTT,omitempty"`
 	Expected        int           `json:"expected,omitempty"`
@@ -21,6 +24,10 @@ type Balance struct {
 }
 
 type Node struct {
+	// For non-VLESS chain exits Settings.ID holds the password or UUID,
+	// so it follows the same sealing and redaction path as a VLESS ID.
+	Protocol string   `json:"protocol,omitempty"`
+	Method   string   `json:"method,omitempty"`
 	Host     string   `json:"host"`
 	Port     int      `json:"port"`
 	Settings Settings `json:"settings"`
@@ -39,6 +46,9 @@ func (n Node) connectionSettings() Settings {
 }
 
 func (b Balance) Validate() error {
+	if len(b.Chain) > 0 {
+		return b.validatePath()
+	}
 	if len(b.Nodes) < 1 || len(b.Nodes) > MaxBalanceNodes {
 		return errors.New("балансировщик поддерживает от 1 до 64 узлов")
 	}
@@ -46,6 +56,9 @@ func (b Balance) Validate() error {
 		return errors.New("недопустимые параметры leastLoad")
 	}
 	for _, n := range b.Nodes {
+		if n.Protocol != "" || n.Method != "" {
+			return errors.New("в балансировщике допустимы только узлы VLESS")
+		}
 		if n.Host == "" || n.Port < 1 || n.Port > 65535 {
 			return errors.New("у узла балансировщика нет корректного адреса или порта")
 		}
@@ -58,6 +71,9 @@ func (b Balance) Validate() error {
 }
 
 func (b Balance) ValidateChain() error {
+	if len(b.Chain) > 0 {
+		return b.Chain[len(b.Chain)-1].Settings.ValidateChain()
+	}
 	for _, n := range b.Nodes {
 		if err := n.connectionSettings().ValidateChain(); err != nil {
 			return fmt.Errorf("узел %s: %w", n.Host, err)
@@ -72,6 +88,9 @@ func (b Balance) ValidateChain() error {
 func BalanceConfig(b Balance, ips []netip.Addr, r Run) ([]byte, error) {
 	if err := b.Validate(); err != nil {
 		return nil, err
+	}
+	if len(b.Chain) > 0 {
+		return b.pathConfig(ips, r)
 	}
 	if r.Via == nil && len(ips) != len(b.Nodes) || r.Via != nil && len(ips) != 0 {
 		return nil, errors.New("не совпадают адреса и узлы балансировщика")

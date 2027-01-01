@@ -70,7 +70,7 @@ export interface Profile {
   protocol?: string;
   vless?: VLESSSettings;
   awg?: AWGSettings;
-  balance?: object;
+  balance?: { chain?: { protocol: string }[] };
 }
 
 // The AmneziaWG part of a server (internal/awg.Settings): keys in base64,
@@ -150,6 +150,7 @@ export interface ProfileSummary {
   transport: string; // VLESS: "REALITY", "WS · TLS" …; AmneziaWG without obfuscation: "WireGuard"
   flow: string; // VLESS flow, '' none
   balance?: boolean;
+  chain?: boolean;
   via?: string;
   main: boolean;
   source: string;
