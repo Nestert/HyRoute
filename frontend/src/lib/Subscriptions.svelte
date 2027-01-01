@@ -82,6 +82,7 @@
   }
 
   async function check() {
+    if (busy !== '') return;
     const u = url.trim();
     preview = null;
     const pv = await step('check', () => api.PreviewSubscription(u));
