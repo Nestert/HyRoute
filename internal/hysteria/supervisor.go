@@ -87,14 +87,15 @@ type Supervisor struct {
 	// back through the tunnel.
 	Received func() int64
 
-	mu        sync.Mutex
-	status    Status
-	socks     socks5.Client
-	cancel    context.CancelFunc
-	done      chan struct{}
-	available atomic.Bool
-	kick      chan restart // current run's restart request
-	probing   atomic.Bool
+	mu           sync.Mutex
+	status       Status
+	socks        socks5.Client
+	hysteriaPort int
+	cancel       context.CancelFunc
+	done         chan struct{}
+	available    atomic.Bool
+	kick         chan restart // current run's restart request
+	probing      atomic.Bool
 	// pinFailed is the pinned IP of the last run that never connected: the
 	// next run pins another address. Used by the loop goroutine only.
 	pinFailed netip.Addr
@@ -518,9 +519,18 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 	}
 	var cfg []byte
 	var hop *portRelay
+	var hysteriaPort int
+	if s.Profile.needsHysteriaPort() {
+		extra, release, err := reservePort()
+		if err != nil {
+			return 0, ErrOther, err.Error()
+		}
+		defer release()
+		hysteriaPort = extra
+	}
 	if balance != nil {
 		cfg, err = vless.BalanceConfig(*balance, balanceIPs, vless.Run{
-			SOCKSListen: opts.SOCKSListen, SOCKSUsername: user, SOCKSPassword: pass, Via: upstream,
+			HysteriaPort: hysteriaPort, SOCKSListen: opts.SOCKSListen, SOCKSUsername: user, SOCKSPassword: pass, Via: upstream,
 		})
 	} else if aw {
 		var ep netip.AddrPort
@@ -530,7 +540,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 	} else if vl {
 		port, _ := VLESSPort(s.Profile.Ports)
 		cfg, err = vless.Config(s.Profile.VLESS, vless.Run{Host: s.Profile.Host, Port: port, Dial: pinned, Via: upstream,
-			SOCKSListen: opts.SOCKSListen, SOCKSUsername: user, SOCKSPassword: pass})
+			HysteriaPort: hysteriaPort, SOCKSListen: opts.SOCKSListen, SOCKSUsername: user, SOCKSPassword: pass})
 	} else {
 		profile := s.Profile
 		hop, err = preparePortRelay(&profile, &opts)
@@ -551,6 +561,7 @@ func (s *Supervisor) runOnce(ctx context.Context) (time.Duration, ErrorKind, str
 	// share RunDir, and a shared name let one profile's Hysteria read
 	// another profile's config (wrong server, clashing SOCKS5 port).
 	cfgPath := filepath.Join(s.RunDir, configName(vl || aw))
+	s.hysteriaPort = hysteriaPort
 	s.socks = socks5.Client{Server: opts.SOCKSListen, Username: user, Password: pass}
 	s.kick = kick
 	s.status.SOCKS = opts.SOCKSListen
@@ -820,7 +831,7 @@ wait:
 			proc.Kill()
 		case <-chainTicker:
 			if first.Available() && (vl || first.UDPAvailable()) {
-				cl := first.SOCKS()
+				cl := s.upstreamSOCKS(first)
 				if cl.Server == upstream.Server && cl.Username == upstream.Username && cl.Password == upstream.Password {
 					continue
 				}

@@ -12,6 +12,7 @@ import (
 	"github.com/lardan099/hyroute/internal/groups"
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/socks5"
+	"github.com/lardan099/hyroute/internal/tunnels"
 )
 
 // «Проверить все» on the servers page: the delay of every server, or of
@@ -336,7 +337,18 @@ func (c *Controller) pingOne(ctx context.Context, p hysteria.Profile, rawURL str
 }
 
 func (c *Controller) pingVia(ctx context.Context, sess Session, p hysteria.Profile, rawURL string, room *pingRoom) (time.Duration, error) {
-	if sess != nil && sess.Endpoint(p.ID) != nil {
+	var running *tunnels.Endpoint
+	if sess != nil {
+		running = sess.Endpoint(p.ID)
+	}
+	if running != nil {
+		// A running chain can still be waiting for its ingress. Don't
+		// cache ErrNotRunning as a failed probe before the first handshake.
+		if p.Via != "" && !running.Available() {
+			if _, err := waitConnectedCtx(ctx, running, connectWait(p, pingConnectWait)); err != nil {
+				return 0, err
+			}
+		}
 		// A routing endpoint, measured in place and past its Dial: a
 		// probe that fails is not a connection of the user's that failed.
 		return room.measure(ctx, rawURL, func(ctx context.Context, dst socks5.Addr) (net.Conn, error) {

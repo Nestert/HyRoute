@@ -3,6 +3,7 @@ package tunnels
 import (
 	"github.com/lardan099/hyroute/internal/groups"
 	"github.com/lardan099/hyroute/internal/hysteria"
+	"github.com/lardan099/hyroute/internal/socks5"
 )
 
 type chainUpstream struct {
@@ -11,6 +12,13 @@ type chainUpstream struct {
 	rt      *groups.Runtime
 	group   string
 	test    bool
+}
+
+func (e *Endpoint) HysteriaSOCKS() socks5.Client {
+	if r, ok := e.r.(interface{ HysteriaSOCKS() socks5.Client }); ok {
+		return r.HysteriaSOCKS()
+	}
+	return e.SOCKS()
 }
 
 func (u chainUpstream) Available() bool {

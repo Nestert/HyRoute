@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lardan099/hyroute/internal/socks5"
+	"github.com/lardan099/hyroute/internal/vless"
 )
 
 // On macOS a dual-stack UDP socket opened by the bundled core can get
@@ -137,9 +139,10 @@ acl:
 			_, _ = echo.WriteToUDPAddrPort(b[:n], from)
 		}
 	}()
-	for _, scenario := range []string{"single", "single-fm", "single-loss", "single-ipv6", "pool", "hopping", "silent-first", "silent-next", "xray-fm"} {
+	for _, scenario := range []string{"single", "single-fm", "single-loss", "single-ipv6", "pool", "hopping", "silent-first", "silent-next", "xray-fm", "vision443", "vision443-balance"} {
 		t.Run(scenario, func(t *testing.T) {
-			single := scenario == "single" || scenario == "single-fm" || scenario == "single-loss" || scenario == "single-ipv6"
+			vision := scenario == "vision443" || scenario == "vision443-balance"
+			single := vision || scenario == "single" || scenario == "single-fm" || scenario == "single-loss" || scenario == "single-ipv6"
 			var first, dropped, seen atomic.Uint32
 			var source atomic.Uint32
 			var changed atomic.Bool
@@ -240,6 +243,20 @@ acl:
 			s.Resolve = func(context.Context, string) ([]netip.Addr, error) {
 				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 			}
+			if vision {
+				entry := visionEntry(t, crt, priv, name, fmt.Sprintf("%x", sha256.Sum256(cert.Certificate[0])), a, scenario == "vision443-balance")
+				s.Profile.Via, s.Profile.Ports = "first", "443"
+				s.Via = func() Upstream { return entry }
+				// The ordinary listener must still reject the very same QUIC handshake.
+				old := &Supervisor{Profile: s.Profile, Exe: exe, RunDir: t.TempDir(),
+					Via: func() Upstream { return chainTestIngress{entry.SOCKS()} }}
+				ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+				_, kind, message := old.runOnce(ctx)
+				cancel()
+				if kind != ErrTimeout || seen.Load() != 0 || !entry.Available() {
+					t.Fatalf("ordinary Vision: kind=%v, %s, seen=%d", kind, message, seen.Load())
+				}
+			}
 			start := time.Now()
 			if err := s.Start(); err != nil {
 				t.Fatal(err)
@@ -320,4 +337,84 @@ acl:
 			}
 		})
 	}
+}
+
+// A local Vision server sends only UDP/443 to the fixture's ephemeral port.
+// The HTTP health check is local too. No real subscription is needed.
+func visionEntry(t *testing.T, crt, key, name, pin string, forward uint16, balanced bool) *Supervisor {
+	t.Helper()
+	exe := os.Getenv("HYROUTE_TEST_XRAY")
+	if exe == "" {
+		t.Skip("set HYROUTE_TEST_XRAY to run Vision")
+	}
+	if !filepath.IsAbs(exe) {
+		t.Fatal("expected absolute executable path")
+	}
+	port, release, err := reservePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	t.Cleanup(web.Close)
+	cfg := fmt.Sprintf(`{
+"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
+"settings":{"clients":[{"id":%q,"flow":"xtls-rprx-vision"}],"decryption":"none"},
+"streamSettings":{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}}],
+"outbounds":[{"tag":"block","protocol":"blackhole"},{"tag":"local","protocol":"freedom","settings":{"redirect":%q,"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}},
+{"tag":"gecko","protocol":"freedom","settings":{"redirect":%q,"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}],
+"routing":{"rules":[{"type":"field","network":"udp","port":"443","outboundTag":"gecko"},
+{"type":"field","network":"tcp","outboundTag":"local"}]}}`, port, testUUID, crt, key, web.Listener.Addr().String(), fmt.Sprintf("127.0.0.1:%d", forward))
+	if !json.Valid([]byte(cfg)) {
+		t.Fatal("invalid Xray fixture")
+	}
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	server, err := StartChild(exe, []string{"run", "-c", path}, os.Environ(), &log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = server.Kill()
+		_ = server.Wait()
+		if t.Failed() {
+			t.Log(log.String())
+		}
+	})
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 250*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	p := Profile{Host: "127.0.0.1", Ports: fmt.Sprint(port), Protocol: ProtoVLESS, VLESS: vless.Settings{
+		ID: testUUID, Security: "tls", Flow: vless.FlowVision, SNI: name, PinSHA256: pin, Fingerprint: "chrome",
+	}}
+	if balanced {
+		b := &vless.Balance{Expected: 1, BlockFallback: true, BlockBitTorrent: true}
+		for range 41 {
+			b.Nodes = append(b.Nodes, vless.Node{Host: p.Host, Port: port, Settings: p.VLESS})
+		}
+		p = Profile{Protocol: ProtoVLESS, Balance: b}
+	}
+	s := &Supervisor{Profile: p, Exe: exe, RunDir: t.TempDir(), ProbeURLs: []string{web.URL}}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Stop)
+	for deadline := time.Now().Add(12 * time.Second); !s.Available(); {
+		if st := s.Status(); time.Now().After(deadline) || st.State == Failed {
+			t.Fatalf("Vision startup: %s %s", st.State, st.Message)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return s
 }

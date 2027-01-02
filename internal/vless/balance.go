@@ -101,6 +101,8 @@ func BalanceConfig(b Balance, ips []netip.Addr, r Run) ([]byte, error) {
 	}
 	const prefix = "balanced-"
 	var outbounds []any
+	var vision []map[string]any
+	var ordinaryUDP bool
 	for i, n := range b.Nodes {
 		node := Run{Host: n.Host, Port: n.Port, Via: r.Via}
 		if r.Via == nil {
@@ -109,9 +111,17 @@ func BalanceConfig(b Balance, ips []netip.Addr, r Run) ([]byte, error) {
 				continue
 			}
 		}
-		out, err := outbound(n.connectionSettings(), node, prefix+strconv.Itoa(i))
+		tag := prefix + strconv.Itoa(i)
+		if r.HysteriaPort != 0 && n.Settings.Flow != FlowVision {
+			tag = ordinaryUDPPrefix + strconv.Itoa(i)
+			ordinaryUDP = true
+		}
+		out, err := outbound(n.connectionSettings(), node, tag)
 		if err != nil {
 			return nil, err
+		}
+		if n.Settings.Flow == FlowVision {
+			vision = append(vision, out)
 		}
 		outbounds = append(outbounds, out)
 	}
@@ -155,6 +165,18 @@ func BalanceConfig(b Balance, ips []netip.Addr, r Run) ([]byte, error) {
 			"destination": "http://www.gstatic.com/generate_204",
 			"interval":    "30s", "timeout": "3s", "sampling": 1,
 		},
+	}
+	if r.HysteriaPort != 0 {
+		bindHysteria(cfg, r)
+		if len(vision) > 0 {
+			guard := ordinary443Rule(cfg, ordinaryUDP)
+			// Keep the BitTorrent block ahead of the UDP exception.
+			rules = append(rules[:len(rules)-1], guard, rules[len(rules)-1])
+			cfg["routing"].(map[string]any)["rules"] = rules
+			for _, out := range vision {
+				out["settings"].(map[string]any)["flow"] = FlowVisionUDP443
+			}
+		}
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }

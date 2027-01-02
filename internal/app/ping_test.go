@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lardan099/hyroute/internal/groups"
 	"github.com/lardan099/hyroute/internal/hysteria"
 	"github.com/lardan099/hyroute/internal/rules"
 	"github.com/lardan099/hyroute/internal/tunnels"
@@ -216,4 +217,42 @@ func TestPingStop(t *testing.T) {
 	}
 	// The exit with no run under way returns at once.
 	c.stopPing()
+}
+
+func TestVPNChainPingWaitsForRunningExit(t *testing.T) {
+	r := newLiveRig(t)
+	c := r.c
+	exit, first, second := servers(t, c)
+	gid := saveGroup(t, c, "Entry", groups.Failover, first, second)
+	p, err := c.Profile(exit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Via = gid
+	if _, err := c.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	setRules(t, c, rules.Direct, "", curlRule(exit))
+	if err := c.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Disconnect()
+	runner := r.runner(exit)
+	runner.reconnect()
+	c.PingServers([]string{exit})
+	time.Sleep(180 * time.Millisecond)
+	if !c.PingState().Running {
+		t.Fatal("probe ended while the exit was connecting")
+	}
+	runner.set(true)
+	waitPing(t, c)
+	if got := pingOf(t, c, exit); got.PingMs <= 0 || got.PingErr != "" {
+		t.Fatalf("ping: %+v", got)
+	}
+	runner.set(false)
+	c.PingServers([]string{exit})
+	waitPing(t, c)
+	if got := pingOf(t, c, exit); got.PingErr != "down" {
+		t.Fatalf("lost failure: %+v", got)
+	}
 }

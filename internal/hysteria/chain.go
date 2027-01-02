@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/lardan099/hyroute/internal/socks5"
+	"github.com/lardan099/hyroute/internal/vless"
 )
 
 // Upstream is the first VPN's local SOCKS5 endpoint.
@@ -17,6 +19,46 @@ type Upstream interface {
 	Available() bool
 	UDPAvailable() bool
 	SOCKS() socks5.Client
+}
+
+func (p Profile) needsHysteriaPort() bool {
+	if !p.IsVLESS() || p.Via != "" {
+		return false
+	}
+	if p.Balance == nil {
+		return p.VLESS.Flow == vless.FlowVision
+	}
+	if chain := p.Balance.Chain; len(chain) != 0 {
+		return chain[0].Settings.Flow == vless.FlowVision
+	}
+	for _, n := range p.Balance.Nodes {
+		if n.Settings.Flow == vless.FlowVision {
+			return true
+		}
+	}
+	return false
+}
+
+// HysteriaSOCKS is used only for the fixed Hysteria peer on UDP/443.
+func (s *Supervisor) HysteriaSOCKS() socks5.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cl := s.socks
+	if s.hysteriaPort != 0 {
+		cl.Server = net.JoinHostPort("127.0.0.1", strconv.Itoa(s.hysteriaPort))
+	}
+	return cl
+}
+
+func (s *Supervisor) upstreamSOCKS(ep Upstream) socks5.Client {
+	if s.Profile.Protocol == ProtoHysteria2 {
+		if port, err := VLESSPort(s.Profile.Ports); err == nil && port == 443 {
+			if special, ok := ep.(interface{ HysteriaSOCKS() socks5.Client }); ok {
+				return special.HysteriaSOCKS()
+			}
+		}
+	}
+	return ep.SOCKS()
 }
 
 var chainProbeEvery = 30 * time.Second
@@ -68,7 +110,7 @@ func (s *Supervisor) waitUpstream(ctx context.Context) (Upstream, socks5.Client,
 				if !s.Profile.IsVLESS() && !ep.UDPAvailable() {
 					return nil, socks5.Client{}, errors.New("первый VPN не пропускает UDP, необходимый для " + s.Profile.ProtocolName())
 				}
-				if cl := ep.SOCKS(); cl.Server != "" {
+				if cl := s.upstreamSOCKS(ep); cl.Server != "" {
 					return ep, cl, nil
 				}
 			}

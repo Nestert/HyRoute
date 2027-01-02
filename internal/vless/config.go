@@ -22,7 +22,10 @@ type Run struct {
 	Via  *socks5.Client
 	// SOCKS5 inbound on loopback with random credentials, so that other
 	// local processes cannot use the tunnel.
-	SOCKSListen   string // 127.0.0.1:port
+	SOCKSListen string // 127.0.0.1:port
+	// HysteriaPort is a separate loopback SOCKS inbound for the chain relay.
+	// Zero keeps Xray's normal Vision policy on every connection.
+	HysteriaPort  int
 	SOCKSUsername string
 	SOCKSPassword string
 	// LogLevel is Xray's: "warning" by default.
@@ -51,6 +54,9 @@ func Config(s Settings, r Run) ([]byte, error) {
 		outbounds = append(outbounds, via)
 	}
 	cfg["outbounds"] = outbounds
+	if r.HysteriaPort != 0 && s.Flow == FlowVision {
+		enableHysteria443(cfg, r, out)
+	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 

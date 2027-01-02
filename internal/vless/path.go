@@ -128,6 +128,10 @@ func (b Balance) pathConfig(ips []netip.Addr, r Run) ([]byte, error) {
 		outs = append(outs, via)
 	}
 	cfg["outbounds"] = outs
+	// Only the exit sees the datagram destination. Preserve every dialerProxy.
+	if r.HysteriaPort != 0 && b.Chain[0].Settings.Flow == FlowVision {
+		enableHysteria443(cfg, r, outs[0].(map[string]any))
+	}
 	return json.Marshal(cfg)
 }
 

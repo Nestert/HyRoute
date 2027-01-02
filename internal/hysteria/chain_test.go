@@ -164,3 +164,19 @@ func TestVPNChainVLESSPinSkipsLocalDNS(t *testing.T) {
 		t.Fatalf("did not reach core startup: %s", msg)
 	}
 }
+
+func TestVisionChainListenerScope(t *testing.T) {
+	entry := &Supervisor{socks: socks5.Client{Server: "127.0.0.1:8000", Username: "test", Password: "test"}, hysteriaPort: 8001}
+	for _, tc := range []struct{ proto, ports, want string }{
+		{ProtoHysteria2, "443", "127.0.0.1:8001"},
+		{ProtoHysteria2, "8443", "127.0.0.1:8000"},
+		{ProtoVLESS, "443", "127.0.0.1:8000"},
+		{ProtoAWG, "443", "127.0.0.1:8000"},
+	} {
+		s := &Supervisor{Profile: Profile{Protocol: tc.proto, Ports: tc.ports}}
+		cl := s.upstreamSOCKS(entry)
+		if cl.Server != tc.want || cl.Username != "test" || cl.Password != "test" {
+			t.Errorf("%+v: wrong listener", tc)
+		}
+	}
+}
