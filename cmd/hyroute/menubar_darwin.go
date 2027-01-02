@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -30,10 +31,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"fyne.io/systray"
+	"golang.org/x/sys/unix"
 
 	buildfiles "github.com/lardan099/hyroute/build"
 	"github.com/lardan099/hyroute/internal/app"
@@ -63,7 +64,49 @@ type menubar struct {
 	wake     chan struct{}
 }
 
+// Older versions exec'd the newly installed binary in the live AppKit
+// process. On macOS 26 this can leave an empty, unclickable status item.
+// copyRootFile writes a new file, while exec preserves the PID's start time.
+// Detect that first upgrade before creating another status item.
+func menubarLegacyExec(path string) bool {
+	file, err := os.Stat(path)
+	if err != nil || file.ModTime().After(time.Now()) {
+		return false // a future timestamp must not cause a restart loop
+	}
+	p, err := unix.SysctlKinfoProc("kern.proc.pid", os.Getpid())
+	if err != nil {
+		return false
+	}
+	start := p.Proc.P_starttime.Nano()
+	return start > 0 && start < file.ModTime().UnixNano()
+}
+
+func restartMenubar() {
+	// Success ends this process. Retry a transient launchd error once,
+	// then let the agent continue without another in-place exec.
+	for attempt := range 2 {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := menubarKickstart(ctx, true)
+		if cmd == nil {
+			cancel()
+			return
+		}
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "HyRoute: menu bar restart:", err, strings.TrimSpace(string(out)))
+	}
+}
+
 func runMenubar() {
+	if menubarLegacyExec(serviceDir + "/HyRoute") {
+		restartMenubar()
+	}
 	m := &menubar{wake: make(chan struct{}, 1)}
 	systray.Run(m.ready, nil)
 }
@@ -189,13 +232,9 @@ func (m *menubar) connectLoop() {
 			case "menubar.openWindow":
 				openWindow()
 			case "service.updated":
-				// The service restarts with a new version: so does the icon,
-				// from the service's (new) copy.
-				go func() {
-					time.Sleep(5 * time.Second)
-					exe := serviceDir + "/HyRoute"
-					syscall.Exec(exe, []string{exe, "--menubar"}, os.Environ())
-				}()
+				// Give the service time to restart. The new icon needs a
+				// fresh process so macOS releases the old status item.
+				time.AfterFunc(5*time.Second, restartMenubar)
 			case "refused":
 				refused.Store(true)
 			}

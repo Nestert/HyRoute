@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -201,12 +202,25 @@ func consoleUID() string {
 	return uid
 }
 
+// Opening the window must leave a running icon alone. Only the login
+// agent may request its own replacement. Return nil for a manually
+// started --menubar so it cannot restart the user's other icon.
+func menubarKickstart(ctx context.Context, restart bool) *exec.Cmd {
+	target := fmt.Sprintf("gui/%d/%s", os.Getuid(), menubarLabel)
+	if restart {
+		if os.Getenv("XPC_SERVICE_NAME") != menubarLabel {
+			return nil
+		}
+		return exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target)
+	}
+	return exec.CommandContext(ctx, "/bin/launchctl", "kickstart", target)
+}
+
 // startMenubar (the window, as its user) brings the menu bar icon back
 // when it was hidden («Скрыть значок»).
 func startMenubar() {
-	uid := fmt.Sprint(os.Getuid())
-	if exec.Command("/bin/launchctl", "kickstart", "gui/"+uid+"/"+menubarLabel).Run() != nil {
-		exec.Command("/bin/launchctl", "bootstrap", "gui/"+uid, menubarPlist).Run()
+	if menubarKickstart(context.Background(), false).Run() != nil {
+		exec.Command("/bin/launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), menubarPlist).Run()
 	}
 }
 

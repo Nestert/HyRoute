@@ -155,10 +155,14 @@ Installing copies the service's files from the new bundle
 not, so when the service cannot replace the app the window runs from
 (`client.app`), the window replaces it from that copy before it quits
 (`replaceBundle`). The service leaves a reconnect marker when it was
-connected and exits; launchd starts the new service. The windows reopen
-the new app, the menu bar icon execs the new copy. A window older than
-the service never installs its service over it: it replaces itself from
-the copy (`updateSelf`) or says where to download the new version.
+connected and exits. The new service starts under launchd and the windows
+reopen the new app. The menu bar agent asks launchd to restart its GUI job
+with a fresh PID. Replacing a live AppKit process in place can leave a
+blank status item on macOS 26. On the first update from such a version,
+the agent also detects a process older than its newly installed executable
+and requests a fresh start before creating the icon.
+A window older than the service never downgrades it. It replaces itself
+from the copy (`updateSelf`) or says where to download the new version.
 Installing the service waits for the old job to be gone, and when
 `launchctl bootstrap` still finds it loaded ("5: Input/output error")
 restarts it from the new files (`kickstart -k`).
